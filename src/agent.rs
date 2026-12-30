@@ -210,6 +210,18 @@ pub fn tools() -> Vec<Json> {
             }),
         ),
         tool(
+            "duplicate_tab",
+            "Copy a tab with its cells, formatting and column widths, right after it. Good for a \
+             new month laid out like the last.",
+            false,
+            &["table", "tab"],
+            json!({
+                "table": table,
+                "tab": {"type": "string", "description": "The name of the tab to copy."},
+                "name": {"type": "string", "description": "The copy's name. Default: one like the original's."},
+            }),
+        ),
+        tool(
             "update_tab",
             "Rename or move a tab. Formulas that name it follow.",
             false,
@@ -352,6 +364,14 @@ struct AddTab {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DuplicateTab {
+    table: String,
+    tab: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateTab {
     table: String,
     tab: String,
@@ -379,6 +399,7 @@ pub fn call(app: &mut App, tool: &str, args: Json, tx: &mut Tx) -> Reply {
         "sort_rows" => sort(app, from(args)?, tx),
         "update_table" => update(app, from(args)?, tx),
         "add_tab" => add_tab(app, from(args)?, tx),
+        "duplicate_tab" => duplicate_tab(app, from(args)?, tx),
         "update_tab" => update_tab(app, from(args)?, tx),
         "delete_tab" => delete_tab(app, from(args)?, tx),
         "open_table" => open(app, from(args)?, tx),
@@ -792,6 +813,20 @@ fn add_tab(app: &mut App, a: AddTab, tx: &mut Tx) -> Reply {
     let mut made = Err(String::new());
     app.change_book(i, tx, |b| made = b.add(usize::MAX, Some(&a.name), sheet));
     report(app, &id, made?, wrote)
+}
+
+fn duplicate_tab(app: &mut App, a: DuplicateTab, tx: &mut Tx) -> Reply {
+    let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, Some(&a.tab))?;
+    // Tried on a copy, so a name that can't be used changes nothing.
+    let mut book = app.docs[i].book.clone();
+    let made = book.duplicate(tab).ok_or("That tab can’t be copied.")?;
+    if let Some(name) = &a.name {
+        book.rename(made, name)?;
+    }
+    let id = app.docs[i].id.clone();
+    app.change_book(i, tx, |b| *b = book);
+    report(app, &id, made, None)
 }
 
 fn update_tab(app: &mut App, a: UpdateTab, tx: &mut Tx) -> Reply {

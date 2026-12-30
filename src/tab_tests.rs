@@ -292,3 +292,72 @@ fn an_agent_works_with_tabs_by_name() {
             .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn every_tool_an_agent_has_can_reach_a_later_tab() {
+    use serde_json::json;
+    let mut w = Window::blank();
+    let id = w.rt.state.doc().id.clone();
+    let mut call = |tool: &str, mut args: serde_json::Value| {
+        args["table"] = json!(id);
+        w.agent(tool, args)
+            .unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    call("write_cells", json!({"start": "A1", "rows": [["first"]]}));
+    call(
+        "add_tab",
+        json!({"name": "Q1 plan", "header": true, "rows": [["Item", "Cost"], ["Tea", 3], ["Jam", 1]]}),
+    );
+    let tab = "q1 PLAN";
+    call(
+        "format_cells",
+        json!({"tab": tab, "range": "B2:B3", "format": "Currency"}),
+    );
+    call("update_table", json!({"tab": tab, "widths": {"A": 200}}));
+    call("sort_rows", json!({"tab": tab, "column": "B"}));
+    call("insert_rows_or_columns", json!({"tab": tab, "at": "2"}));
+    call("delete_rows_or_columns", json!({"tab": tab, "at": "2"}));
+    call(
+        "write_cells",
+        json!({"tab": tab, "start": "B4", "rows": [["=SUM(B2:B3)"]]}),
+    );
+    let read = call("read_table", json!({"tab": tab, "styles": true}));
+    assert_eq!(read["tab"], "Q1 plan");
+    assert_eq!(
+        read["rows"],
+        json!([
+            ["Item", "Cost"],
+            ["Jam", "$1.00"],
+            ["Tea", "$3.00"],
+            ["", "$4.00"]
+        ])
+    );
+    // A copy keeps the looks and reads its own cells.
+    let copy = call("duplicate_tab", json!({"tab": tab, "name": "Q2 plan"}));
+    assert_eq!(copy["tab"], "Q2 plan");
+    call(
+        "write_cells",
+        json!({"tab": "Q2 plan", "start": "B2", "rows": [[10]]}),
+    );
+    let read = call("read_table", json!({"tab": "Q2 plan", "range": "B2:B4"}));
+    assert_eq!(read["rows"], json!([["$10.00"], ["$3.00"], ["$13.00"]]));
+    // The first tab, which every call but one named another, is as it was.
+    assert_eq!(call("read_table", json!({}))["rows"], json!([["first"]]));
+    call("open_table", json!({"tab": "Q2 plan"}));
+
+    assert_eq!(on_screen(&w), "Q2 plan");
+    assert_eq!(w.rt.state.sheet().width(0), 200.0);
+    // A name in use makes nothing, and leaves nothing to undo.
+    let steps = w.rt.state.doc().undo.len();
+    for (tool, name) in [("duplicate_tab", "Q2 plan"), ("update_tab", "Q2 plan")] {
+        let args = json!({"table": id, "tab": "Sheet1", "name": name});
+        assert!(w.agent(tool, args).is_err());
+    }
+    assert!(
+        w.agent("add_tab", json!({"table": id, "name": "Q2 PLAN"}))
+            .is_err()
+    );
+    assert_eq!(names(&w), ["Sheet1", "Q1 plan", "Q2 plan"]);
+    assert_eq!(w.rt.state.doc().undo.len(), steps);
+}
