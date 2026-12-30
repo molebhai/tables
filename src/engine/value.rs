@@ -215,6 +215,26 @@ pub fn parse_literal(input: &str) -> (Value, Format) {
     (Value::text(input), Format::Auto)
 }
 
+/// What to type for a cell to hold `v`: [`parse_literal`] the other way around.
+pub fn typed(v: &Value) -> String {
+    match v {
+        Value::Empty => String::new(),
+        Value::Num(n) => n.to_string(),
+        Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
+        Value::Err(e) => format!("={}", e.text()),
+        // Text that would read as something else is marked as text.
+        Value::Text(s) => {
+            let plain = !s.starts_with(['=', '\'']) && parse_literal(s).0 == *v;
+            if plain {
+                s.to_string()
+            } else {
+                format!("'{s}")
+            }
+        }
+        Value::Spark(ns) => blocks(ns),
+    }
+}
+
 /// A plain or comma-grouped decimal. `1,2` and `inf` are not numbers.
 fn parse_number(s: &str) -> Option<f64> {
     if !s.starts_with(|c: char| c.is_ascii_digit() || c == '.')

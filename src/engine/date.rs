@@ -141,19 +141,63 @@ pub fn display(serial: f64) -> Option<String> {
 }
 
 /// Formats with a `TEXT` date pattern: `yyyy`, `yy`, `mmmm`, `mmm`, `mm`, `m`, `dddd`, `ddd`,
-/// `dd`, `d`.
+/// `dd`, `d`, `hh`, `h`, `ss`, `s`, `AM/PM`, `[h]` for hours past 24, and `mm` or `m` for minutes
+/// after hours or before seconds.
 pub fn pattern(serial: f64, pat: &str) -> Option<String> {
+    let seconds = (serial * 86_400.0).round();
+    let serial = (seconds / 86_400.0).floor();
     let (y, m, d) = civil(serial)?;
+    let clock = seconds.rem_euclid(86_400.0) as i64;
+    let (hour, minute, second) = (clock / 3600, clock / 60 % 60, clock % 60);
+    let lower = pat.to_ascii_lowercase();
+    let half_days = lower.contains("am/pm");
     let mut out = String::new();
     let chars: Vec<char> = pat.chars().collect();
+    let small: Vec<char> = lower.chars().collect();
+    let mut after_hours = false;
     let mut i = 0;
     while i < chars.len() {
+        let ahead = |what: &str| small[i..].iter().copied().take(what.len()).eq(what.chars());
+        if ahead("am/pm") {
+            let half = if hour < 12 { "AM" } else { "PM" };
+            out.push_str(&if chars[i] == 'a' {
+                half.to_lowercase()
+            } else {
+                half.into()
+            });
+            i += 5;
+            continue;
+        }
+        if let Some(open) = ["[h]", "[hh]"].into_iter().find(|w| ahead(w)) {
+            let width = open.len() - 2;
+            out.push_str(&format!("{:0width$}", (seconds / 3600.0).floor() as i64));
+            (i, after_hours) = (i + open.len(), true);
+            continue;
+        }
         let c = chars[i].to_ascii_lowercase();
         let n = chars[i..]
             .iter()
             .take_while(|x| x.to_ascii_lowercase() == c)
             .count();
+        let before_seconds = || {
+            let next = small[i + n..].iter().find(|c| c.is_ascii_alphabetic());
+            next == Some(&'s')
+        };
+        let minutes = c == 'm' && n <= 2 && (after_hours || before_seconds());
+        if c.is_ascii_alphabetic() {
+            after_hours = c == 'h';
+        }
         match (c, n) {
+            ('m', _) if minutes => out.push_str(&format!("{minute:0n$}")),
+            ('h', 1..=2) => {
+                let shown = if half_days {
+                    (hour + 11) % 12 + 1
+                } else {
+                    hour
+                };
+                out.push_str(&format!("{shown:0n$}"));
+            }
+            ('s', 1..=2) => out.push_str(&format!("{second:0n$}")),
             ('y', 1..=2) => out.push_str(&format!("{:02}", y.rem_euclid(100))),
             ('y', _) => out.push_str(&format!("{y:04}")),
             ('m', 1) => out.push_str(&m.to_string()),

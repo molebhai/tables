@@ -16,5 +16,5 @@ mod tests;
 
 pub use book::{Book, Tab};
 pub use refs::{Pos, Rect, Splice, col_name};
-pub use sheet::{Calc, Cell, HAlign, Results, Sheet, Style, Tint};
+pub use sheet::{Calc, Cell, HAlign, Kept, Results, Sheet, Style, Tint, Why};
 pub use value::{Format, Value};

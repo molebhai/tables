@@ -85,6 +85,7 @@ pub const FUNCTIONS: &[Function] = functions! {
     "MOD" "number, divisor" "Remainder after dividing";
     "MODE" "range, …" "Most common number";
     "MONTH" "date" "Month number";
+    "NA" "" "The #N/A error, for a value that isn’t known";
     "NETWORKDAYS" "start, end" "Weekdays between two dates";
     "NOT" "condition" "Reverses true and false";
     "NOW" "" "Current date and time";
@@ -133,6 +134,11 @@ pub const FUNCTIONS: &[Function] = functions! {
     "XLOOKUP" "value, lookup_range, result_range, [if_missing]" "Finds a value and returns its match";
     "YEAR" "date" "Year of a date";
 };
+
+/// Whether there is a function by this name, given in capitals.
+pub fn exists(name: &str) -> bool {
+    FUNCTIONS.iter().any(|f| f.name == name)
+}
 
 const BAD: ErrorKind = ErrorKind::Value;
 
@@ -707,6 +713,7 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                 a.num(0)?.ln() / base.ln()
             })
         }
+        "NA" => Err(ErrorKind::NA),
         "PI" => num(std::f64::consts::PI),
         "SIN" => num(a.num(0)?.sin()),
         "COS" => num(a.num(0)?.cos()),
@@ -1076,7 +1083,8 @@ fn random(env: &Env<'_>) -> f64 {
 /// The common `TEXT` patterns: date codes, `0.00`, `#,##0`, `$`, and `%`.
 fn format_pattern(n: f64, pat: &str) -> String {
     let lower = pat.to_ascii_lowercase();
-    if lower.contains(['y', 'd']) || lower.contains("mm") {
+    let hours = lower.contains('h') && !lower.contains(['0', '#']);
+    if lower.contains(['y', 'd']) || lower.contains("mm") || hours {
         return date::pattern(n, pat)
             .unwrap_or_else(|| display(&Value::Num(n), Format::Auto, None));
     }

@@ -4,7 +4,7 @@
 //! undo keeps whole sheets instead of inverse operations.
 
 use std::cell::Cell as StdCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::book::Book;
 use super::date;
 use super::eval::{Bounds, Computed, Env, Values, tab_of};
+use super::functions;
 use super::parse::{self, Expr};
 use super::refs::{MAX_COLS, MAX_ROWS, Pos, Rect, Reference, Splice};
 use super::tailwind::{HUES, STEPS};
@@ -205,6 +206,34 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 pub struct Cell {
     pub input: Rc<str>,
     pub style: Style,
+    /// Set on an imported cell this app can't work out for itself.
+    pub kept: Option<Kept>,
+}
+
+/// What another spreadsheet last worked a cell out to, shown until this app can do it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub why: Why,
+    /// The value as it would be typed, or an error's text.
+    pub last: String,
+}
+
+/// Why a cell shows a kept value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    /// The formula uses something that isn't built yet. It starts working once it is.
+    Missing,
+    /// The formula runs here but comes to something else.
+    Differs,
+    /// The cell holds part of the result of a formula in another cell.
+    Spilled,
+}
+
+impl Kept {
+    pub fn value(&self) -> Value {
+        (ErrorKind::ALL.into_iter().find(|e| e.text() == self.last))
+            .map_or_else(|| value::parse_literal(&self.last).0, Value::Err)
+    }
 }
 
 impl Default for Cell {
@@ -212,6 +241,7 @@ impl Default for Cell {
         Self {
             input: "".into(),
             style: Style::default(),
+            kept: None,
         }
     }
 }
@@ -265,6 +295,13 @@ impl Sheet {
         &self.cells
     }
 
+    /// Sets the value a cell shows in place of its own.
+    pub fn keep(&mut self, p: Pos, kept: Kept) {
+        if let Some(cell) = Rc::make_mut(&mut self.cells).get_mut(&p) {
+            cell.kept = Some(kept);
+        }
+    }
+
     pub fn cell(&self, p: Pos) -> Option<&Cell> {
         self.cells.get(&p)
     }
@@ -310,11 +347,15 @@ impl Sheet {
         let cells = Rc::make_mut(&mut self.cells);
         if cell.is_blank() {
             cells.remove(&p);
-        } else {
-            cells.insert(p, cell);
+            return;
         }
-        if p.col + 1 >= self.cols || p.row + 1 >= self.rows {
-            self.grow();
+        cells.insert(p, cell);
+        // As `grow` does, without looking through every cell for each one added.
+        if p.col + 1 >= self.cols {
+            self.cols = (p.col + 5).min(MAX_COLS);
+        }
+        if p.row + 1 >= self.rows {
+            self.rows = (p.row + 51).min(MAX_ROWS);
         }
     }
 
@@ -337,14 +378,15 @@ impl Sheet {
             }
         }
         cell.input = input.into();
+        cell.kept = None;
         self.put(p, cell);
     }
 
     pub fn clear(&mut self, r: Rect) {
         for p in self.filled(r) {
             let cell = Cell {
-                input: "".into(),
                 style: self.style(p),
+                ..Cell::default()
             };
             self.put(p, cell);
         }
@@ -559,6 +601,8 @@ impl Sheet {
                 let offset = i64::from(i) - i64::from(s0);
                 let from = offset.rem_euclid(n);
                 let mut cell = cells[from as usize].clone();
+                // The value kept was for the cell it came from.
+                cell.kept = None;
                 if cell.is_formula() {
                     let d = offset - from;
                     let (dc, dr) = if vertical { (0, d) } else { (d, 0) };
@@ -740,11 +784,15 @@ pub struct Calc {
 #[derive(Default)]
 pub struct Results {
     values: Values,
+    /// The cells showing a kept value.
+    frozen: BTreeSet<Pos>,
 }
 
 struct Formula {
     expr: Expr,
     reads: Vec<Reference>,
+    /// Whether it uses something that isn't built.
+    gap: bool,
 }
 
 impl Formula {
@@ -752,7 +800,15 @@ impl Formula {
         let expr = parse::parse(&input[1..]).unwrap_or_else(Expr::Err);
         let mut reads = Vec::new();
         expr.each_ref(&mut |r| reads.push(r.clone()));
-        Self { expr, reads }
+        let mut gap = false;
+        expr.each(&mut |e| {
+            gap |= match e {
+                Expr::Call(name, _) => !functions::exists(name),
+                Expr::Err(ErrorKind::Name | ErrorKind::Parse) => true,
+                _ => false,
+            }
+        });
+        Self { expr, reads, gap }
     }
 }
 
@@ -784,14 +840,20 @@ impl Calc {
         let mut formulas: Vec<BTreeMap<Pos, Rc<Formula>>> = Vec::new();
         self.tabs.clear();
         for tab in book.tabs() {
-            let (mut found, mut values) = (BTreeMap::new(), Values::new());
+            let (mut found, mut results) = (BTreeMap::new(), Results::default());
             for (p, cell) in tab.sheet.cells() {
                 if cell.is_formula() {
                     let f = parsed.entry(cell.input.clone()).or_insert_with(|| {
                         (self.parsed.get(&cell.input).cloned())
                             .unwrap_or_else(|| Rc::new(Formula::new(&cell.input)))
                     });
-                    found.insert(*p, f.clone());
+                    if let Some(kept) = &cell.kept
+                        && (f.gap || kept.why == Why::Differs)
+                    {
+                        results.freeze(*p, kept, cell.style.format);
+                    } else {
+                        found.insert(*p, f.clone());
+                    }
                 } else if !cell.input.is_empty() {
                     let value = if cell.style.format == Format::Text {
                         Value::text(cell.input.clone())
@@ -799,20 +861,18 @@ impl Calc {
                         value::parse_literal(&cell.input).0
                     };
                     let format = cell.style.format;
-                    values.insert(*p, Computed { value, format });
+                    results.values.insert(*p, Computed { value, format });
+                    if cell.kept.is_some() {
+                        results.frozen.insert(*p);
+                    }
                 }
             }
             formulas.push(found);
-            self.tabs.push(Results { values });
+            self.tabs.push(results);
         }
         self.parsed = parsed;
 
-        let bounds: Vec<Bounds> = (book.tabs().iter())
-            .map(|t| Bounds {
-                name: t.name.clone(),
-                used: t.sheet.used(),
-            })
-            .collect();
+        let bounds: Vec<Bounds> = book.tabs().iter().map(Bounds::of).collect();
         let count = formulas.iter().map(BTreeMap::len).sum();
         let mut marks: HashMap<(usize, Pos), Mark> = HashMap::with_capacity(count);
         let mut stack: Vec<(usize, Pos)> = Vec::new();
@@ -879,6 +939,77 @@ impl Calc {
     }
 }
 
+/// What each formula comes to when the cells it reads hold what another spreadsheet last showed
+/// for them, so a formula this app gets wrong is found without the ones that read it. Leaves out
+/// formulas that can't run and ones that change by themselves.
+///
+/// `last` has each tab's cells as shown there, and `now` is as for [`Calc::run`].
+pub fn recheck(book: &Book, last: Vec<Values>, now: f64) -> Vec<(usize, Pos, Value)> {
+    let bounds: Vec<Bounds> = book.tabs().iter().map(Bounds::of).collect();
+    let results: Vec<Results> = (last.into_iter())
+        .map(|values| Results {
+            values,
+            ..Results::default()
+        })
+        .collect();
+    let seed = StdCell::new(1);
+    let mut out = Vec::new();
+    for (tab, t) in book.tabs().iter().enumerate() {
+        for (&at, cell) in t.sheet.cells().iter().filter(|(_, c)| c.is_formula()) {
+            let formula = Formula::new(&cell.input);
+            let mut moves = false;
+            formula.expr.each(&mut |e| {
+                let by_itself = ["NOW", "TODAY", "RAND", "RANDBETWEEN"];
+                moves |= matches!(e, Expr::Call(name, _) if by_itself.contains(&name.as_str()));
+            });
+            if formula.gap || moves {
+                continue;
+            }
+            let env = Env {
+                results: &results,
+                bounds: &bounds,
+                tab,
+                at,
+                now,
+                seed: &seed,
+            };
+            out.push((tab, at, env.eval(&formula.expr)));
+        }
+    }
+    out
+}
+
+/// Whether a formula uses something that isn't built.
+pub fn has_gap(input: &str) -> bool {
+    Formula::new(input).gap
+}
+
+/// What in a formula isn't built, by name.
+pub fn gaps(input: &str) -> Vec<String> {
+    let calls = parse::calls(input).into_iter();
+    let missing: Vec<String> = calls.filter(|f| !functions::exists(f)).collect();
+    if !missing.is_empty() {
+        return missing;
+    }
+    if !has_gap(input) {
+        return Vec::new();
+    }
+    let bare: String = (parse::parts(input).into_iter())
+        .filter(|(quoted, _)| !quoted)
+        .map(|(_, s)| s)
+        .collect();
+    let what = if bare.contains('{') {
+        "Lists in braces, like {1, 2}"
+    } else if bare.contains('[') {
+        "Links to other files, or Excel tables"
+    } else if parse::parse(&input[1..]).is_ok() {
+        "Named formulas"
+    } else {
+        "Formulas written another way"
+    };
+    vec![what.into()]
+}
+
 impl Results {
     pub fn values(&self) -> &Values {
         &self.values
@@ -890,8 +1021,26 @@ impl Results {
             .map_or(Value::Empty, |c| c.value.clone())
     }
 
+    /// Whether a cell shows a value kept from another spreadsheet.
+    pub fn is_frozen(&self, p: Pos) -> bool {
+        self.frozen.contains(&p)
+    }
+
+    fn freeze(&mut self, p: Pos, kept: &Kept, format: Format) {
+        let value = kept.value();
+        self.values.insert(p, Computed { value, format });
+        self.frozen.insert(p);
+    }
+
     fn finish(&mut self, p: Pos, value: Value, inferred: Format, sheet: &Sheet) {
         let chosen = sheet.style(p).format;
+        // It ran, but not in the way it was written for.
+        if let Value::Err(_) = value
+            && let Some(kept) = sheet.cell(p).and_then(|c| c.kept.as_ref())
+        {
+            self.freeze(p, kept, chosen);
+            return;
+        }
         let format = if chosen == Format::Auto {
             inferred
         } else {

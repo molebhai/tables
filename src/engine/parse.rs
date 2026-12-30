@@ -60,17 +60,26 @@ pub enum Expr {
 }
 
 impl Expr {
-    pub fn each_ref(&self, f: &mut impl FnMut(&Reference)) {
+    /// Calls `f` with this and everything in it.
+    pub fn each(&self, f: &mut impl FnMut(&Expr)) {
+        f(self);
         match self {
-            Expr::Ref(r) => f(r),
-            Expr::Neg(a) | Expr::Plus(a) | Expr::Percent(a) => a.each_ref(f),
+            Expr::Neg(a) | Expr::Plus(a) | Expr::Percent(a) => a.each(f),
             Expr::Binary(_, a, b) => {
-                a.each_ref(f);
-                b.each_ref(f);
+                a.each(f);
+                b.each(f);
             }
-            Expr::Call(_, args) => args.iter().for_each(|a| a.each_ref(f)),
+            Expr::Call(_, args) => args.iter().for_each(|a| a.each(f)),
             _ => {}
         }
+    }
+
+    pub fn each_ref(&self, f: &mut impl FnMut(&Reference)) {
+        self.each(&mut |e| {
+            if let Expr::Ref(r) = e {
+                f(r);
+            }
+        });
     }
 }
 
@@ -461,4 +470,44 @@ pub fn rewrite(input: &str, f: impl Fn(&Reference) -> Option<Reference>) -> Stri
 /// The input as it reads copied `dcol` columns right and `drow` rows down.
 pub fn shift_input(input: &str, dcol: i64, drow: i64) -> String {
     rewrite(input, |r| r.shifted(dcol, drow))
+}
+
+/// A formula cut at its quotes: each part with whether it is quoted, as text and tabs' names can
+/// be. Joined, the parts are the formula. Reads past anything the parser stops at.
+pub fn parts(input: &str) -> Vec<(bool, &str)> {
+    let mut out = Vec::new();
+    let (mut start, mut quote) = (0, None);
+    for (i, c) in input.char_indices() {
+        match quote {
+            // A doubled quote closes and opens again, which comes to the same.
+            Some(q) if q == c => {
+                out.push((true, &input[start..=i]));
+                (quote, start) = (None, i + 1);
+            }
+            None if matches!(c, '"' | '\'') => {
+                out.push((false, &input[start..i]));
+                (quote, start) = (Some(c), i);
+            }
+            _ => {}
+        }
+    }
+    out.push((quote.is_some(), &input[start..]));
+    out
+}
+
+/// Every function a formula calls, in capitals, once each. Reads past anything the parser stops
+/// at.
+pub fn calls(input: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, part) in parts(input).into_iter().filter(|(quoted, _)| !quoted) {
+        for (i, _) in part.match_indices('(') {
+            let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+            let name = part[..i].rsplit(|c| !word(c)).next().unwrap_or_default();
+            let name = name.to_ascii_uppercase();
+            if !name.is_empty() && !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
 }

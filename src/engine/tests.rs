@@ -208,6 +208,15 @@ fn functions_match_known_results() {
             "=TEXT(DATE(2026,3,9),\"dddd, mmmm d, yyyy\")",
             "Monday, March 9, 2026",
         ),
+        (
+            "=TEXT(DATE(2026,3,9)+0.55,\"dd/mm/yyyy HH:mm\")",
+            "09/03/2026 13:12",
+        ),
+        ("=TEXT(0.55,\"h:mm AM/PM\")", "1:12 PM"),
+        ("=TEXT(0.01,\"h:mm:ss am/pm\")", "12:14:24 am"),
+        ("=TEXT(1.5,\"[h]:mm\")", "36:00"),
+        ("=TEXT(0.51,\"mm:ss\")", "14:24"),
+        ("=TEXT(1.99999999,\"d hh:mm\")", "1 00:00"),
         ("=REPT(\"ab\",3)", "ababab"),
         ("=REPT(\"ab\",99999999)", "#VALUE!"),
     ]);

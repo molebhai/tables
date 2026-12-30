@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::book::same_name;
+use super::book::{Tab, same_name};
 use super::functions;
 use super::parse::{Expr, Op};
 use super::refs::{Area, Pos, Rect, Reference};
@@ -37,6 +37,15 @@ pub struct Bounds {
     pub name: Rc<str>,
     /// One past the last column and row holding anything, bounding `A:A`.
     pub used: (u32, u32),
+}
+
+impl Bounds {
+    pub fn of(tab: &Tab) -> Self {
+        Self {
+            name: tab.name.clone(),
+            used: tab.sheet.used(),
+        }
+    }
 }
 
 /// The tab a reference written in `home` is to, or `None` when there is none by that name.
