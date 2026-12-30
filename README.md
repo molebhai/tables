@@ -12,6 +12,8 @@ GuacTables is a minimal, native spreadsheet app for macOS. It's like Apple Notes
 
 GuacTables is written in Rust with [Rune](https://github.com/anomalyco/rune).
 
+It is a personal fork of [Tables](https://github.com/taylorotwell/tables), created by [Taylor Otwell](https://github.com/taylorotwell). The original app, its design and most of the code here are his work.
+
 <p align="center">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
@@ -21,14 +23,14 @@ GuacTables is written in Rust with [Rune](https://github.com/anomalyco/rune).
 
 ## Installing GuacTables
 
-GuacTables is a personal fork of [Tables](https://github.com/taylorotwell/tables). There are no releases to download, and it never updates itself. Build it on a Mac with Rust and Xcode, then move it to your Applications folder:
+There are no releases to download, and GuacTables never updates itself. Build it on a Mac with Rust and Xcode, then move it to your Applications folder:
 
 ```bash
 scripts/mac-app.sh
 open dist
 ```
 
-It keeps its tables apart from the original app's, so both can be installed.
+It keeps its tables apart from the original Tables app's, so both can be installed.
 
 ## Connecting Your Agents
 
