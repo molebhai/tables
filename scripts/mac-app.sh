@@ -9,7 +9,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app="dist/Tables Plus.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/tables "$app/Contents/MacOS/Tables Plus"
+cp "${CARGO_TARGET_DIR:-target}/release/tables" "$app/Contents/MacOS/Tables Plus"
 strip "$app/Contents/MacOS/Tables Plus"
 
 set=$(mktemp -d)/icon.iconset
