@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rune::prefs::Prefs;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Book, Cell, Pos, Sheet, Style};
+use crate::engine::{Book, Cell, Kept, Pos, Sheet, Style};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::sync::Synced;
 
@@ -145,6 +145,9 @@ struct SavedTab {
     header: bool,
     widths: Vec<(u32, f32)>,
     cells: Vec<(u32, u32, String, Style)>,
+    /// The values imported cells show in place of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    kept: Vec<(u32, u32, Kept)>,
 }
 
 impl Saved {
@@ -160,6 +163,9 @@ impl Saved {
                     widths: tab.sheet.widths().iter().map(|(c, w)| (*c, *w)).collect(),
                     cells: (tab.sheet.cells().iter())
                         .map(|(p, c)| (p.col, p.row, c.input.to_string(), c.style))
+                        .collect(),
+                    kept: (tab.sheet.cells().iter())
+                        .filter_map(|(p, c)| Some((p.col, p.row, c.kept.clone()?)))
                         .collect(),
                 })
                 .collect(),
@@ -196,8 +202,12 @@ impl SavedTab {
                 Cell {
                     input: input.into(),
                     style,
+                    kept: None,
                 },
             );
+        }
+        for (col, row, kept) in self.kept {
+            sheet.keep(Pos::new(col, row), kept);
         }
         sheet
     }
@@ -277,6 +287,25 @@ pub fn load_imports(prefs: &Prefs) -> Imports {
 pub fn save_imports(prefs: &mut Prefs, imports: &Imports) {
     let imports = serde_json::to_string(imports).unwrap_or_default();
     prefs.set(IMPORTS, &imports).ok();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const MISSING: &str = "missing";
+
+/// What imported formulas have needed that isn't built, with how many imports and cells did.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Missing = BTreeMap<String, (usize, usize)>;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_missing(prefs: &Prefs) -> Missing {
+    let missing = prefs.get::<String>(MISSING);
+    (missing.and_then(|s| serde_json::from_str(&s).ok())).unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_missing(prefs: &mut Prefs, missing: &Missing) {
+    let missing = serde_json::to_string(missing).unwrap_or_default();
+    prefs.set(MISSING, &missing).ok();
 }
 
 pub fn save_ids(prefs: &mut Prefs, docs: &[Doc]) -> bool {

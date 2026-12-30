@@ -23,6 +23,8 @@ mod theme;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod xlsx;
 
 use app::App;
 use rune::{AppSpec, Titlebar, Tx};
@@ -92,7 +94,8 @@ fn menus() -> Vec<MenuItem<App>> {
     }
     vec![
         item!("File", "New Table", "new", "cmd+n"),
-        item!("File", "Import CSV…", "import", "cmd+o"),
+        item!("File", "Import…", "import", "cmd+o"),
+        item!("File", "Missing Functions…", "missing"),
         item!("File", "Export CSV…", "export", "cmd+shift+e"),
         MenuItem::separator().menu("File"),
         item!("File", "Keep Tables in Folder…", "folder"),
