@@ -6,7 +6,7 @@ GuacTables is a minimal, native spreadsheet app for macOS. It's like Apple Notes
 - Tabs in each table, with formulas that read across them, like `=SUM(Jan!B2:B9)`.
 - Currency, percent and date formats, text styles, and cell colors.
 - Sorting, filling, and undo.
-- CSV import and export.
+- Import from Google Sheets, Excel and CSV, and CSV export.
 - Tables kept on your Mac, or in Dropbox, iCloud Drive or any other folder you choose.
 - A built-in MCP server, so you can modify tables from Claude or ChatGPT.
 
@@ -31,6 +31,12 @@ open dist
 ```
 
 It keeps its tables apart from the original Tables app's, so both can be installed.
+
+## Importing From Google Sheets
+
+In Google Sheets, choose File → Download → Microsoft Excel (.xlsx). Then choose File → Import… in GuacTables, or open the file with GuacTables from Finder. Every tab comes across, with its formulas, number formats, colors and column widths.
+
+A formula that uses something GuacTables doesn't have yet is frozen: it shows the last value from the file with an orange corner, keeps the original formula, and starts working once the function is built. After each import you see what is frozen and what didn't come across, such as charts and merged cells. File → Missing Functions… counts what your imports have needed, so you know what to build next.
 
 ## Connecting Your Agents
 
