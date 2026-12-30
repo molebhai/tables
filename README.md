@@ -3,6 +3,7 @@
 Tables Plus is a minimal, native spreadsheet app for macOS. It's like Apple Notes for Excel.
 
 - Over 100 of the functions you already know, from `SUM` and `IF` to `XLOOKUP`.
+- Tabs in each table, with formulas that read across them, like `=SUM(Jan!B2:B9)`.
 - Currency, percent and date formats, text styles, and cell colors.
 - Sorting, filling, and undo.
 - CSV import and export.
