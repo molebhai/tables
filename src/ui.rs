@@ -11,12 +11,15 @@ use crate::actions;
 use crate::app::{App, NAME, Popover, now_ms, now_serial};
 use crate::edit::Place;
 use crate::engine::refs::tab_prefix;
-use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, value};
+use crate::engine::sheet::gaps;
+use crate::engine::{Calc, Cell, Format, HAlign, Pos, Sheet, Tint, Value, Why, date, value};
 use crate::grid;
 use crate::store::{self, Doc};
 use crate::swipe;
 use crate::tabs;
 use crate::theme::{PACE, Theme, font, icons, text_width, theme};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::xlsx::counted;
 
 pub const BAR_H: f32 = 52.0;
 const SIDEBAR_W: f32 = 248.0;
@@ -78,6 +81,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         root = root.child(match p {
             #[cfg(unix)]
             Popover::Agents => agents(app, &t, hair),
+            #[cfg(not(target_arch = "wasm32"))]
+            Popover::Imported => imported(app, &t, hair),
+            #[cfg(not(target_arch = "wasm32"))]
+            Popover::Missing => missing(app, &t, hair),
             Popover::TextColor | Popover::Fill => palette(app, &t, p),
         });
     }
@@ -990,8 +997,12 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
                 }
             })
     };
-    let error = match app.results().values().get(&sel.active).map(|c| &c.value) {
-        Some(Value::Err(e)) if app.editing.is_none() => Some(e.explain()),
+    let note = match app.results().values().get(&sel.active).map(|c| &c.value) {
+        _ if app.editing.is_some() => None,
+        Some(_) if app.results().is_frozen(sel.active) => {
+            Some((frozen_note(sheet, sel.active), t.ink(Tint::Orange)))
+        }
+        Some(Value::Err(e)) => Some((e.explain().into(), t.danger)),
         _ => None,
     };
     let mut bar = row()
@@ -1010,12 +1021,12 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
         )
         .child(el().w(hair).h(16.0).fill(t.edge))
         .child(input.grow(1.0).min_w(0.0).h_full().px(10.0));
-    if let Some(e) = error {
+    if let Some((note, ink)) = note {
         bar = bar.child(
-            text(e)
+            text(note)
                 .key("error")
                 .font(font(12.0, 400.0))
-                .color(t.danger)
+                .color(ink)
                 .pr(14.0),
         );
     }
@@ -1025,6 +1036,20 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
         .child(bar)
         .child(el().w_full().h(hair).fill(t.edge))
         .instant_changes()
+}
+
+/// Why an imported cell shows a value that isn't worked out here.
+fn frozen_note(sheet: &Sheet, p: Pos) -> String {
+    let cell = sheet.cell(p);
+    let kept = cell.and_then(|c| c.kept.as_ref());
+    match kept.map(|k| k.why) {
+        Some(Why::Spilled) => "Filled in by a formula that doesn’t work here yet.".into(),
+        Some(Why::Differs) => format!("Frozen as imported. {NAME} gets another answer."),
+        _ => match &gaps(sheet.input(p))[..] {
+            [] => "Frozen as imported. This doesn’t work here yet.".into(),
+            missing => format!("Frozen as imported. Not built yet: {}.", missing.join(", ")),
+        },
+    }
 }
 
 // Floating over the window
@@ -1160,6 +1185,160 @@ fn assist(app: &App, t: &Theme) -> Option<El> {
             .instant_changes()
             .child(col().w(340.0).padding(5.0).children(rows)),
     )
+}
+
+/// A panel's heading and what's under it.
+#[cfg(not(target_arch = "wasm32"))]
+fn heading(t: &Theme, title: String, about: String) -> El {
+    col()
+        .gap(3.0)
+        .child(text(title).font(font(13.0, 600.0)).color(t.text).wrap())
+        .child(text(about).font(font(12.0, 400.0)).color(t.muted).wrap())
+}
+
+/// The most rows a list in a panel shows before the rest are only counted.
+#[cfg(not(target_arch = "wasm32"))]
+const LISTED: usize = 10;
+
+/// What was imported, what is frozen in it, and what was left out.
+#[cfg(not(target_arch = "wasm32"))]
+fn imported(app: &App, t: &Theme, hair: f32) -> El {
+    let rule = || el().w_full().h(hair).fill(t.edge);
+    let small = |s: String| text(s).font(font(12.0, 400.0)).color(t.muted).wrap();
+    let mut list = col().w(340.0).padding(14.0).gap(12.0);
+    match &app.report {
+        Err(why) => list = list.child(heading(t, "Nothing was imported".into(), why.clone())),
+        Ok(r) => {
+            let about = format!(
+                "{} and {}.",
+                counted(r.tabs, "tab", "tabs"),
+                counted(r.cells, "cell", "cells")
+            );
+            let title = &app.doc().title;
+            list = list.child(heading(t, format!("Imported “{title}”"), about));
+            if r.flags.is_empty() && r.lost.is_empty() {
+                list = list.child(small(
+                    "Everything came across, and every formula works.".into(),
+                ));
+            }
+            if !r.flags.is_empty() {
+                list = list.child(rule()).child(heading(
+                    t,
+                    "Frozen formulas".into(),
+                    "These don’t work here yet. Each shows the last value in the file, with an \
+                     orange corner, and won’t update."
+                        .into(),
+                ));
+                let rows = r.flags.iter().take(LISTED).enumerate().map(|(i, f)| {
+                    let label = f.label();
+                    let cells = f.cells.clone();
+                    row()
+                        .key(format!("flag-{i}"))
+                        .role("button")
+                        .label(format!("Show {label}"))
+                        .focusable(true)
+                        .w_full()
+                        .min_h(26.0)
+                        .px(8.0)
+                        .py(4.0)
+                        .gap(12.0)
+                        .items_center()
+                        .radius(6.0)
+                        .hover(t.hover)
+                        .press(t.press)
+                        .child(
+                            text(label)
+                                .font(font(12.0, 500.0))
+                                .color(t.text)
+                                .wrap()
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(small(counted(f.cells.len(), "cell", "cells")))
+                        .on_press(move |s: &mut App, tx: &mut Tx| s.show_flagged(&cells, tx))
+                });
+                // The rows' own padding lines their text up with the rest.
+                list = list.child(col().w(328.0).ml(-8.0).children(rows));
+                let more = r.flags.len().saturating_sub(LISTED);
+                if more > 0 {
+                    list = list.child(small(format!("And {more} more.")));
+                }
+                if r.spilled > 0 {
+                    let n = counted(r.spilled, "more cell holds", "more cells hold");
+                    list = list.child(small(format!("{n} what these formulas filled in.")));
+                }
+            }
+            if !r.lost.is_empty() {
+                let lost = r.lost.join(", ");
+                list = list.child(rule()).child(heading(
+                    t,
+                    "Didn’t come across".into(),
+                    format!("{lost}."),
+                ));
+            }
+        }
+    }
+    panel(t)
+        .key("imported")
+        .role("dialog")
+        .label("Import summary")
+        // Clear of the formula bar, and of the left side, where most cells it points to are.
+        .anchored("more", Side::Bottom, Align::End, 56.0)
+        .on_escape(|s: &mut App, _| s.popover = None)
+        .child(list)
+}
+
+/// Every function imports have needed that isn't built, to pick what to build next.
+#[cfg(not(target_arch = "wasm32"))]
+fn missing(app: &App, t: &Theme, hair: f32) -> El {
+    let all = app.missing();
+    let about = if all.is_empty() {
+        "Nothing so far. What an imported formula needs that isn’t built is counted here."
+    } else {
+        "What imported formulas have needed that isn’t built yet, most used first."
+    };
+    let mut list = col().w(340.0).padding(14.0).gap(10.0).child(heading(
+        t,
+        "Missing functions".into(),
+        about.into(),
+    ));
+    if !all.is_empty() {
+        list = list.child(el().w_full().h(hair).fill(t.edge));
+    }
+    let more = all.len().saturating_sub(LISTED);
+    for (name, imports, cells) in all.into_iter().take(LISTED) {
+        let used = format!(
+            "{} in {}",
+            counted(cells, "cell", "cells"),
+            counted(imports, "import", "imports")
+        );
+        list = list.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_center()
+                .child(
+                    text(name)
+                        .font(font(12.0, 500.0))
+                        .color(t.text)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(text(used).font(font(12.0, 400.0)).color(t.muted)),
+        );
+    }
+    if more > 0 {
+        let rest = text(format!("And {more} more.")).font(font(12.0, 400.0));
+        list = list.child(rest.color(t.muted));
+    }
+    panel(t)
+        .key("missing")
+        .role("dialog")
+        .label("Missing functions")
+        .anchored("more", Side::Bottom, Align::End, 8.0)
+        .on_escape(|s: &mut App, _| s.popover = None)
+        .child(list)
 }
 
 /// The apps that can be given Tables' tools, each with a button to do it.

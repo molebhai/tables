@@ -280,6 +280,76 @@ fn an_opened_csv_file_becomes_a_new_table() {
 }
 
 #[test]
+fn an_imported_spreadsheet_says_what_is_frozen_and_shows_where() {
+    let mut w = Window::open();
+    let path = std::env::temp_dir().join(format!("Home {}.xlsx", std::process::id()));
+    std::fs::write(&path, crate::xlsx::tests::sample()).unwrap();
+    w.rt.update(|app, tx| app.open_file(&path, tx));
+    w.frames(3);
+    assert!(w.rt.find("imported").is_some());
+    assert_eq!(w.rt.state.doc().book.tabs().len(), 3);
+    // A press on what's frozen goes to it, and leaves the list open.
+    w.click("flag-0");
+    assert_eq!(w.selected(), "B6");
+    assert!(w.rt.find("imported").is_some() && w.rt.find("frozen-B6").is_some());
+    w.press(Key::Escape, Mods::NONE);
+    assert!(w.rt.find("imported").is_none());
+
+    // Opening a cell and leaving it as it was keeps it. Typing something else thaws it.
+    assert_eq!(w.shown("B6"), "Rent");
+    w.press(Key::Enter, Mods::NONE);
+    w.press(Key::Enter, Mods::NONE);
+    assert_eq!(w.shown("B6"), "Rent");
+    // A copy has no value of its own to show.
+    w.click_cell("B6");
+    w.cmd('c');
+    w.click_cell("E6");
+    w.cmd('v');
+    w.frames(2);
+    assert_eq!(
+        (w.shown("E6"), w.shown("B6")),
+        ("#ERROR!".into(), "Rent".into())
+    );
+    // It stays frozen when saved and opened again.
+    let saved = store::Saved::of(w.rt.state.doc()).json();
+    assert!(store::Saved::parse(&saved).unwrap().book() == w.rt.state.doc().book);
+    w.click_cell("B6");
+    w.keys("Food\n");
+    assert!(w.rt.find("frozen-B6").is_none() && w.rt.find("frozen-B7").is_some());
+
+    // The running count adds up across imports, and agents can read it.
+    w.rt.update(|app, tx| app.import_file(&path, tx));
+    std::fs::remove_file(&path).unwrap();
+    w.frames(2);
+    let missing = w.rt.state.missing();
+    assert_eq!(missing.len(), 2);
+    assert!(missing.contains(&("QUERY".into(), 2, 2)));
+    #[cfg(unix)]
+    {
+        let id = w.rt.state.doc().id.clone();
+        let read = w
+            .agent("read_table", serde_json::json!({"table": id}))
+            .unwrap();
+        assert_eq!(read["frozen"]["B7"], "Not built: GOOGLEFINANCE");
+        let counted = w.agent("missing_functions", serde_json::json!({})).unwrap();
+        assert_eq!(counted["missing"][0]["imports"], 2);
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_imported_says_why() {
+    let mut w = Window::open();
+    let tables = w.rt.state.docs.len();
+    let path = std::env::temp_dir().join(format!("Bad {}.xlsx", std::process::id()));
+    std::fs::write(&path, "nope").unwrap();
+    w.rt.update(|app, tx| app.import_file(&path, tx));
+    std::fs::remove_file(&path).unwrap();
+    w.frames(2);
+    assert_eq!(w.rt.state.docs.len(), tables);
+    assert!(w.rt.state.report.is_err() && w.rt.find("imported").is_some());
+}
+
+#[test]
 fn opening_a_csv_file_again_goes_back_to_its_table() {
     let mut w = Window::open();
     let path = std::env::temp_dir().join(format!("Again {}.csv", std::process::id()));

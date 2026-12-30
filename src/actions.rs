@@ -141,6 +141,11 @@ impl App {
                 self.step_tab(id == "tab-previous", tx);
                 return true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            "missing" => {
+                self.popover = Some(Popover::Missing);
+                return true;
+            }
             #[cfg(unix)]
             "agents" => {
                 // The panel opens from the sidebar.
@@ -450,6 +455,10 @@ impl App {
                 for p in dst.iter() {
                     let (dc, dr) = ((p.col - dst.min.col) % w, (p.row - dst.min.row) % h);
                     let mut cell = cells[(dr * w + dc) as usize].clone();
+                    if !cut {
+                        // The value kept was for the cell it came from.
+                        cell.kept = None;
+                    }
                     if cell.is_formula() && !cut {
                         let (dcol, drow) = (
                             i64::from(p.col) - i64::from(src.min.col + dc),
@@ -516,10 +525,10 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn import(&mut self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
-            title: "Import CSV".into(),
+            title: "Import".into(),
             filters: vec![(
-                "Tables".into(),
-                vec!["csv".into(), "tsv".into(), "txt".into()],
+                "Spreadsheets".into(),
+                ["xlsx", "csv", "tsv", "txt"].map(Into::into).into(),
             )],
             ..Default::default()
         };
@@ -547,12 +556,36 @@ impl App {
         }
     }
 
-    /// Makes a new table from a CSV or tab-separated file.
+    /// Makes a new table from an .xlsx, CSV or tab-separated file, and says how it went when there
+    /// is something to say.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn import_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.report = Err(format!("That file couldn’t be read: {e}."));
+                self.popover = Some(Popover::Imported);
+                return;
+            }
         };
+        let title = path
+            .file_stem()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let excel = (path.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xls"));
+        if excel || bytes.starts_with(b"PK\x03\x04") {
+            match crate::xlsx::read(&bytes) {
+                Ok(import) => {
+                    self.new_doc(&title, import.book, tx);
+                    self.count_missing(&import.report);
+                    self.report = Ok(import.report);
+                    self.remember_import(path, &bytes);
+                }
+                Err(why) => self.report = Err(why),
+            }
+            self.popover = Some(Popover::Imported);
+            return;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let sep = if path
             .extension()
@@ -569,18 +602,63 @@ impl App {
             }
         }
         sheet.header = true;
-        let title = path
-            .file_stem()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         self.new_doc(&title, sheet, tx);
+        self.remember_import(path, &bytes);
+    }
 
+    /// Adds what an import couldn't run to the running count.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn count_missing(&mut self, report: &crate::xlsx::Report) {
+        if report.flags.is_empty() {
+            return;
+        }
+        let mut missing = store::load_missing(&self.prefs);
+        for flag in &report.flags {
+            let (imports, cells) = missing.entry(flag.label()).or_default();
+            *imports += 1;
+            *cells += flag.cells.len();
+        }
+        store::save_missing(&mut self.prefs, &missing);
+    }
+
+    /// What imports have needed that still isn't built, most used first: what it is, and how many
+    /// imports and cells needed it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn missing(&self) -> Vec<(String, usize, usize)> {
+        let mut all: Vec<_> = store::load_missing(&self.prefs)
+            .into_iter()
+            .filter(|(name, _)| !crate::engine::functions::exists(name))
+            .map(|(name, (imports, cells))| (name, imports, cells))
+            .collect();
+        all.sort_by_key(|(_, imports, cells)| std::cmp::Reverse((*imports, *cells)));
+        all
+    }
+
+    /// Selects the next of an import's flagged cells after the one selected, leaving the list of
+    /// them open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn show_flagged(&mut self, cells: &[(u32, Pos)], tx: &mut Tx) {
+        let here = (self.doc().tab, self.sel().active);
+        let next = cells.iter().position(|c| *c == here).map_or(0, |i| i + 1);
+        let (tab, p) = cells[next % cells.len()];
+        self.show_tab(tab, tx);
+        if self.doc().tab == tab {
+            self.select(p, p);
+            grid::reveal(self, p, tx);
+        }
+        self.popover = Some(Popover::Imported);
+    }
+
+    /// Notes which table a file became, so opening the file again goes back to it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remember_import(&mut self, path: &std::path::Path, bytes: &[u8]) {
         let mut imports = store::load_imports(&self.prefs);
         let deleted = self.deleted.iter().map(|d| &d.doc);
         let kept: Vec<&str> = (self.docs.iter().chain(deleted))
             .map(|d| d.id.as_str())
             .collect();
         imports.retain(|_, (id, _)| kept.contains(&id.as_str()));
-        let made = (self.doc().id.clone(), fnv(&bytes));
+        let made = (self.doc().id.clone(), fnv(bytes));
         imports.insert(path.to_string_lossy().into_owned(), made);
         store::save_imports(&mut self.prefs, &imports);
     }
@@ -723,7 +801,8 @@ pub fn more_menu(app: &App) -> PopupMenu {
     let m = add_sorts(m, app).separator();
     #[cfg(not(target_arch = "wasm32"))]
     let m = m
-        .item(PopupItem::new("import", "Import CSV…"))
+        .item(PopupItem::new("import", "Import…"))
+        .item(PopupItem::new("missing", "Missing Functions…"))
         .item(PopupItem::new("export", "Export CSV…"));
     m.item(PopupItem::new("copy-csv", "Copy Tab as CSV"))
         .separator()

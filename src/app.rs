@@ -30,6 +30,12 @@ pub enum Popover {
     /// The apps whose agents can work in the tables.
     #[cfg(unix)]
     Agents,
+    /// How the last import went.
+    #[cfg(not(target_arch = "wasm32"))]
+    Imported,
+    /// What imports have needed that isn't built.
+    #[cfg(not(target_arch = "wasm32"))]
+    Missing,
 }
 
 /// Cells on the clipboard, kept so a paste inside the app carries formulas and styles.
@@ -97,6 +103,9 @@ pub struct App {
     /// The rows and columns currently drawn.
     pub band: Band,
     pub prefs: Prefs,
+    /// How the last import went, or why it didn't.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub report: Result<crate::xlsx::Report, String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub link: crate::sync::Link,
     #[cfg(unix)]
@@ -164,6 +173,8 @@ impl App {
             viewport: [0.0, 0.0, 900.0, 700.0],
             band: Band::default(),
             prefs,
+            #[cfg(not(target_arch = "wasm32"))]
+            report: Ok(Default::default()),
             #[cfg(not(target_arch = "wasm32"))]
             link: Default::default(),
             #[cfg(unix)]

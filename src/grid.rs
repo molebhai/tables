@@ -12,7 +12,7 @@ use rune_kit::{Kit, ScrollBar};
 use crate::actions;
 use crate::app::{App, Hold};
 use crate::edit::Place;
-use crate::engine::{Format, HAlign, Pos, Rect, Sheet, Value, col_name, parse, value};
+use crate::engine::{Format, HAlign, Pos, Rect, Sheet, Tint, Value, col_name, parse, value};
 use crate::theme::{Theme, cell_font, font, text_width};
 
 pub const ROW_H: f32 = 26.0;
@@ -20,7 +20,7 @@ pub const ROW_H: f32 = 26.0;
 pub const HEAD_H: f32 = 24.0;
 /// The strip of row numbers.
 pub const GUTTER: f32 = 44.0;
-const PAD: f32 = 7.0;
+pub const PAD: f32 = 7.0;
 pub const SCROLLER: &str = "grid-scroll";
 /// Rows and columns drawn past each edge, so a small scroll rebuilds nothing.
 const SPARE: u32 = 6;
@@ -453,6 +453,9 @@ fn layer(app: &App, t: &Theme, hair: f32, layer: Layer) -> Vec<El> {
             }
             if !cell.input.is_empty() && editing != Some(*p) {
                 texts.push(cell_text(app, t, *p, x, y, w));
+                if app.results().is_frozen(*p) {
+                    texts.push(frozen_corner(t, *p, x + w, y));
+                }
             }
         }
         x += w;
@@ -585,6 +588,18 @@ fn cell_text(app: &App, t: &Theme, p: Pos, x: f32, y: f32, w: f32) -> El {
         .size(w, ROW_H)
         .px(PAD);
     e.inert()
+}
+
+/// The mark on a cell showing the value it was imported with, in its top right corner.
+fn frozen_corner(t: &Theme, p: Pos, right: f32, y: f32) -> El {
+    const SIZE: f32 = 6.0;
+    let shape = Shape::new().fill([[0.0, 0.0], [SIZE, 0.0], [SIZE, SIZE]], t.ink(Tint::Orange));
+    canvas(shape)
+        .key(format!("frozen-{p}"))
+        .label("Frozen as imported")
+        .absolute(right - SIZE, y)
+        .size(SIZE, SIZE)
+        .inert()
 }
 
 /// A line through `ns` across a cell `w` wide, flat when there is only one.
