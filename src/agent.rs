@@ -11,6 +11,7 @@ use crate::app::{App, now_serial};
 use crate::edit::tidy;
 use crate::engine::functions::FUNCTIONS;
 use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index, tab_prefix};
+use crate::engine::sheet::gaps;
 use crate::engine::{
     Book, Calc, Format, HAlign, Pos, Rect, Sheet, Splice, Style, Tint, Value, col_name, parse,
 };
@@ -85,7 +86,8 @@ pub fn tools() -> Vec<Json> {
         tool(
             "read_table",
             "Read a table's cells. `rows` holds what each cell shows. `inputs` holds what was \
-             entered, such as the formula, for cells where that differs.",
+             entered, such as the formula, for cells where that differs. `frozen` lists imported \
+             cells that only show the value they came with, and why.",
             true,
             &["table"],
             json!({
@@ -94,6 +96,14 @@ pub fn tools() -> Vec<Json> {
                 "range": {"type": "string", "description": "Such as A1:D20. Default: every cell in use."},
                 "styles": {"type": "boolean", "description": "Also return formatting. Default: false."},
             }),
+        ),
+        tool(
+            "missing_functions",
+            "List what formulas in imported spreadsheets have needed that this app doesn’t have, \
+             most used first, to choose what to build next.",
+            true,
+            &[],
+            json!({}),
         ),
         tool(
             "create_table",
@@ -391,6 +401,7 @@ pub fn call(app: &mut App, tool: &str, args: Json, tx: &mut Tx) -> Reply {
     match tool {
         "list_tables" => Ok(list(app)),
         "read_table" => read(app, from(args)?),
+        "missing_functions" => Ok(missing(app)),
         "create_table" => create(app, from(args)?, tx),
         "write_cells" => write(app, from(args)?, tx),
         "format_cells" => format(app, from(args)?, tx),
@@ -510,6 +521,13 @@ fn list(app: &App) -> Json {
     json!({"tables": tables.collect::<Vec<_>>()})
 }
 
+fn missing(app: &App) -> Json {
+    let all = app.missing().into_iter();
+    let all = all
+        .map(|(what, imports, cells)| json!({"needs": what, "imports": imports, "cells": cells}));
+    json!({"missing": all.collect::<Vec<_>>()})
+}
+
 fn read(app: &App, a: Read) -> Reply {
     let i = find(app, &a.table)?;
     let tab = find_tab(app, i, a.tab.as_deref())?;
@@ -539,6 +557,7 @@ fn read(app: &App, a: Read) -> Reply {
         let last = r.max.row;
         r.max.row = last.min(r.min.row + (READ_LIMIT / r.cols()).max(1) - 1);
         let (mut inputs, mut styles) = (Map::new(), Map::new());
+        let mut frozen = Map::new();
         let rows: Vec<Vec<String>> = (r.min.row..=r.max.row)
             .map(|row| {
                 (r.min.col..=r.max.col)
@@ -547,6 +566,15 @@ fn read(app: &App, a: Read) -> Reply {
                         let shown = results.display(sheet, p);
                         if sheet.input(p) != shown {
                             inputs.insert(p.to_string(), json!(sheet.input(p)));
+                        }
+                        if results.is_frozen(p) {
+                            let missing = gaps(sheet.input(p));
+                            let why = if missing.is_empty() {
+                                "Doesn’t work here".into()
+                            } else {
+                                format!("Not built: {}", missing.join(", "))
+                            };
+                            frozen.insert(p.to_string(), json!(why));
                         }
                         if a.styles && sheet.style(p) != Style::default() {
                             styles.insert(p.to_string(), json!(sheet.style(p)));
@@ -559,6 +587,9 @@ fn read(app: &App, a: Read) -> Reply {
         out["range"] = json!(r.to_string());
         out["rows"] = json!(rows);
         out["inputs"] = Json::Object(inputs);
+        if !frozen.is_empty() {
+            out["frozen"] = Json::Object(frozen);
+        }
         if a.styles {
             out["styles"] = Json::Object(styles);
         }
