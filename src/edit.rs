@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use crate::app::App;
 use crate::engine::functions::{COMMON, FUNCTIONS, Function};
 use crate::engine::parse::{self, Tok};
-use crate::engine::refs::Reference;
+use crate::engine::refs::{Reference, tab_prefix};
 use crate::engine::{Pos, Rect};
 use crate::grid;
 
@@ -17,6 +17,8 @@ pub enum Place {
 }
 
 pub struct Editing {
+    /// The tab the cell is in, by id. Another may be on screen while a formula names its cells.
+    pub tab: u32,
     pub pos: Pos,
     pub place: Place,
     /// Started by typing over the cell, so arrow keys finish the entry instead of moving the
@@ -51,6 +53,7 @@ impl App {
         self.input.set_caret(end);
         self.doc_mut().sel = crate::store::Selection::cell(pos);
         self.editing = Some(Editing {
+            tab: self.doc().tab,
             pos,
             place,
             fresh: typed.is_some(),
@@ -66,7 +69,13 @@ impl App {
     /// Keeps what was typed. Without an edit in progress, does nothing.
     pub fn commit(&mut self, tx: &mut Tx) {
         let Some(e) = self.editing.take() else { return };
-        let text = tidy(&self.input.text);
+        if self.doc().book.get(e.tab).is_none() {
+            // Deleted elsewhere while it was being typed in.
+            tx.blur();
+            return;
+        }
+        self.show_tab(e.tab, tx);
+        let text = self.doc().book.spell(&tidy(&self.input.text));
         if text != self.sheet().input(e.pos) {
             self.change(tx, |s| s.enter(e.pos, &text));
         }
@@ -75,7 +84,9 @@ impl App {
     }
 
     pub fn cancel_edit(&mut self, tx: &mut Tx) {
-        self.editing = None;
+        if let Some(e) = self.editing.take() {
+            self.show_tab(e.tab, tx);
+        }
         tx.blur();
         tx.instant();
     }
@@ -99,19 +110,25 @@ impl App {
         }
         let before = text[..caret].trim_end().chars().next_back();
         let after = text[caret..].chars().next();
-        before.is_some_and(|c| "=+-*/^&(,;<>:".contains(c))
+        before.is_some_and(|c| "=+-*/^&(,;<>:!".contains(c))
             && !after.is_some_and(|c| c.is_alphanumeric() || c == '$')
     }
 
     /// Writes the cells from `a` to `b` at the caret, over the ones last pointed at.
     pub fn point_at(&mut self, a: Pos, b: Pos, tx: &mut Tx) {
+        let doc = &self.docs[self.open];
         let Some(e) = &mut self.editing else { return };
         let caret = self.input.range().1;
         let start = match &e.pointed {
             Some((start, s)) if caret == start + s.len() => *start,
             _ => caret,
         };
-        let text = Rect::new(a, b).to_string();
+        let mut text = Rect::new(a, b).to_string();
+        // The end of a range, or a cell after a typed tab, is in the tab already named.
+        let named = self.input.text[..start].ends_with([':', '!']);
+        if let Some(tab) = (doc.book.get(doc.tab)).filter(|t| t.id != e.tab && !named) {
+            text.insert_str(0, &tab_prefix(&tab.name));
+        }
         self.input.set_selection(start, caret);
         self.input.insert(&text);
         e.pointed = Some((start, text));
@@ -124,8 +141,12 @@ impl App {
         if self.editing.is_none() || !self.input.text.starts_with('=') {
             return Vec::new();
         }
-        let word = word_before(&self.input.text[..self.caret()]).to_ascii_uppercase();
+        let head = &self.input.text[..self.caret()];
+        let word = word_before(head).to_ascii_uppercase();
+        let before = &head[..head.len() - word.len()];
         if word.is_empty()
+            // Part of a tab's name, or a cell in it.
+            || before.ends_with(['\'', '!'])
             || !word.starts_with(|c: char| c.is_ascii_alphabetic())
             || self.input.text[self.caret()..].starts_with('(')
         {

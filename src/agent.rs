@@ -10,9 +10,9 @@ use serde_json::{Map, Value as Json, json};
 use crate::app::{App, now_serial};
 use crate::edit::tidy;
 use crate::engine::functions::FUNCTIONS;
-use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index};
+use crate::engine::refs::{MAX_COLS, MAX_ROWS, col_index, tab_prefix};
 use crate::engine::{
-    Calc, Format, HAlign, Pos, Rect, Sheet, Splice, Style, Tint, Value, col_name, parse,
+    Book, Calc, Format, HAlign, Pos, Rect, Sheet, Splice, Style, Tint, Value, col_name, parse,
 };
 
 /// The most cells one read returns.
@@ -33,13 +33,17 @@ pub fn instructions() -> String {
          create_table, call open_table, so the person watches it take shape. The title already \
          shows above the cells, so leave it out of them. =SPARK(B2:M2) draws a small trend line \
          inside its cell; there are no other charts, merged cells, or formulas that read other \
-         tables. Functions: {}.",
+         tables. A table has one or more tabs, each its own grid of cells. Tools work in the first \
+         tab unless given another's name, and ranges never include one. Formulas read another tab \
+         of the same table as Jan!B2 or 'Q1 plan'!A1:B9. Functions: {}.",
         names.join(", ")
     )
 }
 
 pub fn tools() -> Vec<Json> {
     let table = json!({"type": "string", "description": "The table's id, from list_tables or create_table."});
+    let tab =
+        json!({"type": "string", "description": "The tab's name. Default: the table's first tab."});
     let rows = json!({
         "type": "array",
         "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}},
@@ -73,7 +77,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         tool(
             "list_tables",
-            "List every table's id and name, most recently edited first, and which one is on screen.",
+            "List every table's id, name and tabs, most recently edited first, and which is on screen.",
             true,
             &[],
             json!({}),
@@ -86,17 +90,19 @@ pub fn tools() -> Vec<Json> {
             &["table"],
             json!({
                 "table": table,
+                "tab": tab,
                 "range": {"type": "string", "description": "Such as A1:D20. Default: every cell in use."},
                 "styles": {"type": "boolean", "description": "Also return formatting. Default: false."},
             }),
         ),
         tool(
             "create_table",
-            "Make a new table, optionally with cells from A1.",
+            "Make a new table, optionally with cells from A1 of its first tab.",
             false,
             &["title"],
             json!({
                 "title": {"type": "string"},
+                "tab": {"type": "string", "description": "The first tab's name. Default: Sheet1."},
                 "rows": rows,
                 "header": {"type": "boolean", "description": "Keep the first row in view and out of sorting. Default: false."},
             }),
@@ -109,6 +115,7 @@ pub fn tools() -> Vec<Json> {
             &["table", "start", "rows"],
             json!({
                 "table": table,
+                "tab": tab,
                 "start": {"type": "string", "description": "The block's top left cell, such as B2."},
                 "rows": rows,
             }),
@@ -120,6 +127,7 @@ pub fn tools() -> Vec<Json> {
             &["table", "range"],
             json!({
                 "table": table,
+                "tab": tab,
                 "range": {"type": "string", "description": "Such as A1:D1, or B:B for a column's cells in use. Separate several with commas, such as A2:D2,A4:D4,A6:D6, to format them all in one step."},
                 "bold": {"type": "boolean"},
                 "italic": {"type": "boolean"},
@@ -141,6 +149,7 @@ pub fn tools() -> Vec<Json> {
             &["table", "at"],
             json!({
                 "table": table,
+                "tab": tab,
                 "at": {"type": "string", "description": "A row number such as \"3\" or a column letter such as \"C\". The new ones go before it."},
                 "count": {"type": "integer", "minimum": 1, "description": "Default: 1."},
             }),
@@ -153,6 +162,7 @@ pub fn tools() -> Vec<Json> {
             &["table", "at"],
             json!({
                 "table": table,
+                "tab": tab,
                 "at": {"type": "string", "description": "The first one to delete: a row number such as \"3\" or a column letter such as \"C\"."},
                 "count": {"type": "integer", "minimum": 1, "description": "Default: 1."},
             }),
@@ -164,6 +174,7 @@ pub fn tools() -> Vec<Json> {
             &["table", "column"],
             json!({
                 "table": table,
+                "tab": tab,
                 "column": {"type": "string", "description": "Such as C."},
                 "descending": {"type": "boolean", "description": "Default: false."},
                 "range": {"type": "string", "description": "The cells to reorder, such as A2:D20. Default: the rows filled in from the top of the column, without the header or a total beneath them."},
@@ -171,12 +182,13 @@ pub fn tools() -> Vec<Json> {
         ),
         tool(
             "update_table",
-            "Rename a table, keep its first row in view, or set column widths.",
+            "Rename a table, keep a tab's first row in view, or set its column widths.",
             false,
             &["table"],
             json!({
                 "table": table,
                 "title": {"type": "string"},
+                "tab": tab,
                 "header": {"type": "boolean", "description": "Keep the first row in view and out of sorting."},
                 "widths": {
                     "type": "object",
@@ -186,11 +198,49 @@ pub fn tools() -> Vec<Json> {
             }),
         ),
         tool(
+            "add_tab",
+            "Add a tab after a table's others, optionally with cells from A1.",
+            false,
+            &["table", "name"],
+            json!({
+                "table": table,
+                "name": {"type": "string"},
+                "rows": rows,
+                "header": {"type": "boolean", "description": "Keep the first row in view and out of sorting. Default: false."},
+            }),
+        ),
+        tool(
+            "update_tab",
+            "Rename or move a tab. Formulas that name it follow.",
+            false,
+            &["table", "tab"],
+            json!({
+                "table": table,
+                "tab": {"type": "string", "description": "The tab's name now."},
+                "name": {"type": "string", "description": "Its new name."},
+                "position": {"type": "integer", "minimum": 1, "description": "Its new place, where 1 is first."},
+            }),
+        ),
+        tool(
+            "delete_tab",
+            "Delete a tab with everything in it. A table keeps at least one. Formulas that read it \
+             become #REF!.",
+            false,
+            &["table", "tab"],
+            json!({
+                "table": table,
+                "tab": {"type": "string", "description": "The tab's name."},
+            }),
+        ),
+        tool(
             "open_table",
             "Show a table in the window.",
             false,
             &["table"],
-            json!({"table": table}),
+            json!({
+                "table": table,
+                "tab": {"type": "string", "description": "The tab to show. Default: the one it was left on."},
+            }),
         ),
     ]
 }
@@ -201,6 +251,7 @@ type Rows = Vec<Vec<Json>>;
 #[serde(deny_unknown_fields)]
 struct Read {
     table: String,
+    tab: Option<String>,
     range: Option<String>,
     #[serde(default)]
     styles: bool,
@@ -210,6 +261,7 @@ struct Read {
 #[serde(deny_unknown_fields)]
 struct Create {
     title: String,
+    tab: Option<String>,
     #[serde(default)]
     rows: Rows,
     #[serde(default)]
@@ -220,6 +272,7 @@ struct Create {
 #[serde(deny_unknown_fields)]
 struct Write {
     table: String,
+    tab: Option<String>,
     start: String,
     rows: Rows,
 }
@@ -228,6 +281,7 @@ struct Write {
 #[serde(deny_unknown_fields)]
 struct Restyle {
     table: String,
+    tab: Option<String>,
     range: String,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -251,6 +305,7 @@ fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<
 #[serde(deny_unknown_fields)]
 struct Lines {
     table: String,
+    tab: Option<String>,
     at: String,
     count: Option<u32>,
 }
@@ -259,6 +314,7 @@ struct Lines {
 #[serde(deny_unknown_fields)]
 struct Sort {
     table: String,
+    tab: Option<String>,
     column: String,
     #[serde(default)]
     descending: bool,
@@ -269,6 +325,7 @@ struct Sort {
 #[serde(deny_unknown_fields)]
 struct Update {
     table: String,
+    tab: Option<String>,
     title: Option<String>,
     header: Option<bool>,
     #[serde(default)]
@@ -279,6 +336,34 @@ struct Update {
 #[serde(deny_unknown_fields)]
 struct Open {
     table: String,
+    tab: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddTab {
+    table: String,
+    name: String,
+    #[serde(default)]
+    rows: Rows,
+    #[serde(default)]
+    header: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateTab {
+    table: String,
+    tab: String,
+    name: Option<String>,
+    position: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteTab {
+    table: String,
+    tab: String,
 }
 
 /// Runs one tool.
@@ -293,6 +378,9 @@ pub fn call(app: &mut App, tool: &str, args: Json, tx: &mut Tx) -> Reply {
         "delete_rows_or_columns" => lines(app, from(args)?, true, tx),
         "sort_rows" => sort(app, from(args)?, tx),
         "update_table" => update(app, from(args)?, tx),
+        "add_tab" => add_tab(app, from(args)?, tx),
+        "update_tab" => update_tab(app, from(args)?, tx),
+        "delete_tab" => delete_tab(app, from(args)?, tx),
         "open_table" => open(app, from(args)?, tx),
         _ => Err(format!("There is no tool named {tool}.")),
     }
@@ -310,6 +398,27 @@ fn find(app: &App, id: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("There is no table with the id {id:?}. Call list_tables for ids."))
 }
 
+/// The id of a tab of the table at `i`, the first when none is named.
+fn find_tab(app: &App, i: usize, name: Option<&str>) -> Result<u32, String> {
+    let book = &app.docs[i].book;
+    let Some(name) = name else {
+        return Ok(book.tabs()[0].id);
+    };
+    book.named(name.trim()).map(|t| t.id).ok_or_else(|| {
+        let names: Vec<&str> = book.tabs().iter().map(|t| &*t.name).collect();
+        format!(
+            "This table has no tab named {name:?}. It has {}.",
+            names.join(", ")
+        )
+    })
+}
+
+/// A tab's cells. The id comes from `find_tab`.
+fn sheet_of(app: &App, i: usize, tab: u32) -> &Sheet {
+    let book = &app.docs[i].book;
+    &book.tabs()[book.index(tab).unwrap_or(0)].sheet
+}
+
 /// Refuses to move cells around under a half-typed entry, which would land in the wrong place.
 fn not_typing(app: &App, i: usize) -> Result<(), String> {
     if i == app.open && app.editing.is_some() {
@@ -320,8 +429,11 @@ fn not_typing(app: &App, i: usize) -> Result<(), String> {
 
 fn rect(range: &str) -> Result<Rect, String> {
     let input = format!("={}", range.trim());
-    match parse::references(&input)[..] {
-        [(r, ref span)] if *span == (1..input.len()) => Ok(r.rect()),
+    match &parse::references(&input)[..] {
+        [(r, _)] if r.tab.is_some() => Err(format!(
+            "{range:?} names a tab. Give the tab by itself in \"tab\"."
+        )),
+        [(r, span)] if *span == (1..input.len()) => Ok(r.rect()),
         _ => Err(format!(
             "{range:?} isn’t a range. Write one like B2 or A1:D20."
         )),
@@ -347,15 +459,14 @@ fn used(sheet: &Sheet) -> Option<Rect> {
     (cols > 0).then(|| Rect::new(Pos::new(0, 0), Pos::new(cols - 1, rows - 1)))
 }
 
-/// Runs `f` with a table's sheet and its current results.
-fn with_results<T>(app: &App, i: usize, f: impl FnOnce(&Sheet, &Calc) -> T) -> T {
-    let sheet = &app.docs[i].sheet;
+/// Runs `f` with what the cells of every tab in a table come to.
+fn with_results<T>(app: &App, i: usize, f: impl FnOnce(&Calc) -> T) -> T {
     if i == app.open {
-        return f(sheet, &app.calc);
+        return f(app.calc());
     }
     let mut calc = Calc::default();
-    calc.run(sheet, now_serial());
-    f(sheet, &calc)
+    calc.run(&app.docs[i].book, now_serial());
+    f(&calc)
 }
 
 fn list(app: &App) -> Json {
@@ -363,7 +474,15 @@ fn list(app: &App) -> Json {
         json!({
             "id": d.id,
             "title": d.title,
-            "used": used(&d.sheet).map(|r| r.to_string()),
+            "tabs": (d.book.tabs().iter())
+                .map(|t| {
+                    json!({
+                        "name": &*t.name,
+                        "used": used(&t.sheet).map(|r| r.to_string()),
+                        "on_screen": i == app.open && t.id == d.tab,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "on_screen": i == app.open,
         })
     });
@@ -372,12 +491,16 @@ fn list(app: &App) -> Json {
 
 fn read(app: &App, a: Read) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
     let asked = a.range.as_deref().map(rect).transpose()?;
-    Ok(with_results(app, i, |sheet, calc| {
+    Ok(with_results(app, i, |calc| {
         let doc = &app.docs[i];
+        let at = doc.book.index(tab).unwrap_or(0);
+        let (sheet, results) = (&doc.book.tabs()[at].sheet, calc.tab(at));
         let mut out = json!({
             "id": doc.id,
             "title": doc.title,
+            "tab": &*doc.book.tabs()[at].name,
             "header": sheet.header,
             "used": used(sheet).map(|r| r.to_string()),
         });
@@ -400,7 +523,7 @@ fn read(app: &App, a: Read) -> Reply {
                 (r.min.col..=r.max.col)
                     .map(|col| {
                         let p = Pos::new(col, row);
-                        let shown = calc.display(sheet, p);
+                        let shown = results.display(sheet, p);
                         if sheet.input(p) != shown {
                             inputs.insert(p.to_string(), json!(sheet.input(p)));
                         }
@@ -459,34 +582,43 @@ fn enter(sheet: &mut Sheet, start: Pos, rows: &Rows) {
     }
 }
 
-/// What an agent needs to check an edit: the formulas it wrote, and every error in the table.
-fn report(app: &App, id: &str, wrote: Option<Rect>) -> Reply {
+/// What an agent needs to check an edit to a tab: the formulas it wrote, and every error in the
+/// table, since other tabs may read this one.
+fn report(app: &App, id: &str, tab: u32, wrote: Option<Rect>) -> Reply {
     let i = find(app, id)?;
-    Ok(with_results(app, i, |sheet, calc| {
-        let mut out = json!({"id": id, "title": app.docs[i].title});
+    Ok(with_results(app, i, |calc| {
+        let doc = &app.docs[i];
+        let at = doc.book.index(tab).unwrap_or(0);
+        let here = &doc.book.tabs()[at];
+        let mut out = json!({"id": id, "title": doc.title, "tab": &*here.name});
         if let Some(r) = wrote {
-            let results: Map<String, Json> = sheet
+            let (sheet, results) = (&here.sheet, calc.tab(at));
+            let shown: Map<String, Json> = sheet
                 .filled(r)
                 .into_iter()
                 .filter(|p| sheet.cell(*p).is_some_and(|c| c.is_formula()))
                 .take(REPORT_LIMIT)
-                .map(|p| (p.to_string(), json!(calc.display(sheet, p))))
+                .map(|p| (p.to_string(), json!(results.display(sheet, p))))
                 .collect();
             out["range"] = json!(r.to_string());
-            out["results"] = Json::Object(results);
+            out["results"] = Json::Object(shown);
         }
-        let errors: Map<String, Json> = calc
-            .values()
-            .iter()
-            .filter_map(|(p, c)| match c.value {
-                Value::Err(e) => Some((
-                    p.to_string(),
-                    json!(format!("{} {}", e.text(), e.explain())),
-                )),
-                _ => None,
-            })
-            .take(REPORT_LIMIT)
-            .collect();
+        let mut errors = Map::new();
+        for (t, other) in doc.book.tabs().iter().enumerate() {
+            let prefix = if t == at {
+                String::new()
+            } else {
+                tab_prefix(&other.name)
+            };
+            for (p, c) in calc.tab(t).values() {
+                if let Value::Err(e) = c.value
+                    && errors.len() < REPORT_LIMIT
+                {
+                    let why = format!("{} {}", e.text(), e.explain());
+                    errors.insert(format!("{prefix}{p}"), json!(why));
+                }
+            }
+        }
         if !errors.is_empty() {
             out["errors"] = Json::Object(errors);
         }
@@ -500,24 +632,31 @@ fn create(app: &mut App, a: Create, tx: &mut Tx) -> Reply {
     let mut sheet = Sheet::default();
     sheet.header = a.header;
     enter(&mut sheet, start, &a.rows);
-    app.add_doc(a.title.trim(), sheet);
+    let mut book = Book::from(sheet);
+    let tab = book.tabs()[0].id;
+    if let Some(name) = &a.tab {
+        book.rename(tab, name)?;
+    }
+    app.add_doc(a.title.trim(), book);
     app.touched_at(0, tx);
     let id = app.docs[0].id.clone();
-    report(app, &id, wrote)
+    report(app, &id, tab, wrote)
 }
 
 fn write(app: &mut App, a: Write, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
     let start = cell(&a.start)?;
     let wrote = block(start, &a.rows)?;
     let id = app.docs[i].id.clone();
-    app.change_at(i, tx, |s| enter(s, start, &a.rows));
-    report(app, &id, wrote)
+    app.change_at(i, tab, tx, |s| enter(s, start, &a.rows));
+    report(app, &id, tab, wrote)
 }
 
 fn format(app: &mut App, a: Restyle, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
-    let sheet = &app.docs[i].sheet;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
+    let sheet = sheet_of(app, i, tab);
     let rects = a
         .range
         .split(',')
@@ -547,7 +686,7 @@ fn format(app: &mut App, a: Restyle, tx: &mut Tx) -> Reply {
         return Err("decimals goes up to 10.".into());
     }
     let id = app.docs[i].id.clone();
-    app.change_at(i, tx, |s| {
+    app.change_at(i, tab, tx, |s| {
         for &r in &rects {
             s.restyle(r, |st| {
                 st.bold = a.bold.unwrap_or(st.bold);
@@ -563,11 +702,12 @@ fn format(app: &mut App, a: Restyle, tx: &mut Tx) -> Reply {
             })
         }
     });
-    report(app, &id, None)
+    report(app, &id, tab, None)
 }
 
 fn lines(app: &mut App, a: Lines, delete: bool, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
     not_typing(app, i)?;
     let row = a.at.trim().parse::<u32>().ok();
     let (cols, at) = match row {
@@ -577,22 +717,23 @@ fn lines(app: &mut App, a: Lines, delete: bool, tx: &mut Tx) -> Reply {
     };
     let max = if cols { MAX_COLS } else { MAX_ROWS };
     let count = a.count.unwrap_or(1).min(max);
-    let in_use = app.docs[i].sheet.used();
+    let in_use = sheet_of(app, i, tab).used();
     let in_use = if cols { in_use.0 } else { in_use.1 };
     if !delete && in_use + count > max {
         return Err("That would push cells off the end of the table.".into());
     }
     let count = i64::from(count) * if delete { -1 } else { 1 };
     let id = app.docs[i].id.clone();
-    app.change_at(i, tx, |s| s.splice(Splice { cols, at, count }));
-    report(app, &id, None)
+    app.change_book(i, tx, |b| b.splice(tab, Splice { cols, at, count }));
+    report(app, &id, tab, None)
 }
 
 fn sort(app: &mut App, a: Sort, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
     not_typing(app, i)?;
     let col = column(&a.column)?;
-    let sheet = &app.docs[i].sheet;
+    let sheet = sheet_of(app, i, tab);
     let region = match &a.range {
         Some(range) => {
             let r = rect(range)?;
@@ -609,16 +750,18 @@ fn sort(app: &mut App, a: Sort, tx: &mut Tx) -> Reply {
         None => sheet.sort_region(Pos::new(col, u32::from(sheet.header))),
     };
     let region = region.ok_or("There aren’t two filled rows there to sort.")?;
-    let values = with_results(app, i, |_, calc| calc.values().clone());
+    let at = app.docs[i].book.index(tab).unwrap_or(0);
+    let values = with_results(app, i, |calc| calc.tab(at).values().clone());
     let id = app.docs[i].id.clone();
-    app.change_at(i, tx, |s| s.sort(region, col, a.descending, &values));
-    let mut out = report(app, &id, None)?;
+    app.change_at(i, tab, tx, |s| s.sort(region, col, a.descending, &values));
+    let mut out = report(app, &id, tab, None)?;
     out["sorted"] = json!(region.to_string());
     Ok(out)
 }
 
 fn update(app: &mut App, a: Update, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, a.tab.as_deref())?;
     let id = app.docs[i].id.clone();
     let widths = a
         .widths
@@ -629,19 +772,69 @@ fn update(app: &mut App, a: Update, tx: &mut Tx) -> Reply {
         app.rename_at(i, title.trim(), tx)?;
     }
     let i = find(app, &id)?;
-    app.change_at(i, tx, |s| {
+    app.change_at(i, tab, tx, |s| {
         s.header = a.header.unwrap_or(s.header);
         for (col, w) in widths {
             s.set_width(col, w);
         }
     });
-    report(app, &id, None)
+    report(app, &id, tab, None)
+}
+
+fn add_tab(app: &mut App, a: AddTab, tx: &mut Tx) -> Reply {
+    let i = find(app, &a.table)?;
+    let start = Pos::new(0, 0);
+    let wrote = block(start, &a.rows)?;
+    let mut sheet = Sheet::default();
+    sheet.header = a.header;
+    enter(&mut sheet, start, &a.rows);
+    let id = app.docs[i].id.clone();
+    let mut made = Err(String::new());
+    app.change_book(i, tx, |b| made = b.add(usize::MAX, Some(&a.name), sheet));
+    report(app, &id, made?, wrote)
+}
+
+fn update_tab(app: &mut App, a: UpdateTab, tx: &mut Tx) -> Reply {
+    let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, Some(&a.tab))?;
+    not_typing(app, i)?;
+    let id = app.docs[i].id.clone();
+    let mut renamed = Ok(());
+    app.change_book(i, tx, |b| {
+        if let Some(name) = &a.name {
+            renamed = b.rename(tab, name);
+        }
+        if let Some(position) = a.position.filter(|_| renamed.is_ok()) {
+            b.move_to(tab, position.max(1) - 1);
+        }
+    });
+    renamed?;
+    report(app, &id, tab, None)
+}
+
+fn delete_tab(app: &mut App, a: DeleteTab, tx: &mut Tx) -> Reply {
+    let i = find(app, &a.table)?;
+    let tab = find_tab(app, i, Some(&a.tab))?;
+    not_typing(app, i)?;
+    if app.docs[i].book.tabs().len() == 1 {
+        return Err("A table keeps at least one tab.".into());
+    }
+    let id = app.docs[i].id.clone();
+    app.change_book(i, tx, |b| b.remove(tab));
+    let first = app.docs[find(app, &id)?].book.tabs()[0].id;
+    report(app, &id, first, None)
 }
 
 fn open(app: &mut App, a: Open, tx: &mut Tx) -> Reply {
     let i = find(app, &a.table)?;
+    let tab = (a.tab.as_deref())
+        .map(|name| find_tab(app, i, Some(name)))
+        .transpose()?;
     not_typing(app, app.open)?;
     let id = app.docs[i].id.clone();
     app.select_doc(&id, tx);
+    if let Some(tab) = tab {
+        app.show_tab(tab, tx);
+    }
     Ok(json!({"id": id}))
 }

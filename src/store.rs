@@ -1,16 +1,14 @@
 //! The tables a person keeps, saved as they work: a preferences file natively, `localStorage` in
 //! a browser.
 
+use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use rune::prefs::Prefs;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Cell, Pos, Sheet, Style};
+use crate::engine::{Book, Cell, Pos, Sheet, Style};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::sync::Synced;
 
@@ -19,10 +17,29 @@ pub struct Doc {
     pub title: String,
     /// Milliseconds since 1970, UTC.
     pub modified: i64,
-    pub sheet: Sheet,
-    pub undo: Vec<(Sheet, Selection)>,
-    pub redo: Vec<(Sheet, Selection)>,
+    pub book: Book,
+    /// The id of the tab on screen.
+    pub tab: u32,
+    /// What is selected in that tab.
     pub sel: Selection,
+    /// How the other tabs were left, by id.
+    views: BTreeMap<u32, View>,
+    pub undo: Vec<Step>,
+    pub redo: Vec<Step>,
+}
+
+/// A table to go back to, and what was on screen then.
+pub struct Step {
+    pub book: Book,
+    pub tab: u32,
+    pub sel: Selection,
+}
+
+/// Where a tab was left.
+#[derive(Clone, Copy)]
+struct View {
+    sel: Selection,
+    scroll: [f32; 2],
 }
 
 /// The active cell, and the opposite corner of the rectangle selected from it.
@@ -43,21 +60,68 @@ impl Selection {
 }
 
 impl Doc {
-    pub fn new(id: String, title: String, modified: i64, sheet: Sheet) -> Self {
+    pub fn new(id: String, title: String, modified: i64, book: impl Into<Book>) -> Self {
+        let book = book.into();
         Self {
             id,
             title,
             modified,
-            sheet,
+            tab: book.tabs()[0].id,
+            book,
+            sel: Selection::cell(Pos::new(0, 0)),
+            views: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
-            sel: Selection::cell(Pos::new(0, 0)),
         }
+    }
+
+    /// The place among the tabs of the one on screen.
+    pub fn place(&self) -> usize {
+        self.book.index(self.tab).unwrap_or(0)
+    }
+
+    /// The tab on screen.
+    pub fn sheet(&self) -> &Sheet {
+        &self.book.tabs()[self.place()].sheet
+    }
+
+    pub fn step(&self) -> Step {
+        Step {
+            book: self.book.clone(),
+            tab: self.tab,
+            sel: self.sel,
+        }
+    }
+
+    /// Puts another tab on screen as it was left. Takes where the one before is scrolled to, and
+    /// returns where the new one goes.
+    pub fn turn_to(&mut self, tab: u32, scroll: [f32; 2]) -> [f32; 2] {
+        let sel = self.sel;
+        self.views.insert(self.tab, View { sel, scroll });
+        let view = self.views.remove(&tab).unwrap_or(View {
+            sel: Selection::cell(Pos::new(0, 0)),
+            scroll: [0.0, 0.0],
+        });
+        self.tab = tab;
+        self.select(view.sel);
+        view.scroll
+    }
+
+    /// After the tabs change, shows the nearest one to `place` if the one on screen is gone.
+    /// Returns where that one is scrolled to.
+    pub fn stay(&mut self, place: usize) -> Option<[f32; 2]> {
+        if self.book.get(self.tab).is_some() {
+            self.select(self.sel);
+            return None;
+        }
+        let tabs = self.book.tabs();
+        let next = tabs[place.min(tabs.len() - 1)].id;
+        Some(self.turn_to(next, [0.0, 0.0]))
     }
 
     /// Selects as much of `sel` as is on the sheet.
     pub fn select(&mut self, sel: Selection) {
-        let (cols, rows) = (self.sheet.cols(), self.sheet.rows());
+        let (cols, rows) = (self.sheet().cols(), self.sheet().rows());
         let clamp = |p: Pos| Pos::new(p.col.min(cols - 1), p.row.min(rows - 1));
         self.sel = Selection {
             active: clamp(sel.active),
@@ -71,6 +135,13 @@ impl Doc {
 pub struct Saved {
     pub title: String,
     pub modified: i64,
+    tabs: Vec<SavedTab>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedTab {
+    id: u32,
+    name: String,
     header: bool,
     widths: Vec<(u32, f32)>,
     cells: Vec<(u32, u32, String, Style)>,
@@ -81,13 +152,16 @@ impl Saved {
         Self {
             title: doc.title.clone(),
             modified: doc.modified,
-            header: doc.sheet.header,
-            widths: doc.sheet.widths().iter().map(|(c, w)| (*c, *w)).collect(),
-            cells: doc
-                .sheet
-                .cells()
-                .iter()
-                .map(|(p, c)| (p.col, p.row, c.input.to_string(), c.style))
+            tabs: (doc.book.tabs().iter())
+                .map(|tab| SavedTab {
+                    id: tab.id,
+                    name: tab.name.to_string(),
+                    header: tab.sheet.header,
+                    widths: tab.sheet.widths().iter().map(|(c, w)| (*c, *w)).collect(),
+                    cells: (tab.sheet.cells().iter())
+                        .map(|(p, c)| (p.col, p.row, c.input.to_string(), c.style))
+                        .collect(),
+                })
                 .collect(),
         }
     }
@@ -100,7 +174,17 @@ impl Saved {
         serde_json::to_string(self).expect("a table has no maps with odd keys")
     }
 
-    pub fn sheet(self) -> Sheet {
+    pub fn book(self) -> Book {
+        Book::new(
+            self.tabs
+                .into_iter()
+                .map(|t| (t.id, t.name.clone(), t.sheet())),
+        )
+    }
+}
+
+impl SavedTab {
+    fn sheet(self) -> Sheet {
         let mut sheet = Sheet::default();
         sheet.header = self.header;
         for (col, w) in self.widths {
@@ -130,7 +214,7 @@ pub fn load(prefs: &Prefs) -> Option<Vec<Doc>> {
     let docs = ids.split_whitespace().filter_map(|id| {
         let saved = Saved::parse(&prefs.get::<String>(&key(id))?)?;
         let (title, modified) = (saved.title.clone(), saved.modified);
-        Some(Doc::new(id.into(), title, modified, saved.sheet()))
+        Some(Doc::new(id.into(), title, modified, saved.book()))
     });
     Some(docs.collect())
 }
@@ -234,7 +318,7 @@ pub fn load_deleted(prefs: &mut Prefs, now: i64) -> Vec<Deleted> {
         match saved {
             Some(saved) if now - at < KEEP_MS => {
                 let (title, modified) = (saved.title.clone(), saved.modified);
-                let doc = Doc::new(id.into(), title, modified, saved.sheet());
+                let doc = Doc::new(id.into(), title, modified, saved.book());
                 kept.push(Deleted { doc, at });
             }
             _ => drop(remove(prefs, id)),

@@ -9,10 +9,11 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+use super::book::Book;
 use super::date;
-use super::eval::{Computed, Env, Values};
+use super::eval::{Bounds, Computed, Env, Values, tab_of};
 use super::parse::{self, Expr};
-use super::refs::{MAX_COLS, MAX_ROWS, Pos, Rect, Splice};
+use super::refs::{MAX_COLS, MAX_ROWS, Pos, Rect, Reference, Splice};
 use super::tailwind::{HUES, STEPS};
 use super::value::{self, ErrorKind, Format, Value};
 
@@ -199,7 +200,8 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-#[derive(Clone, Debug, PartialEq)]
+// `Eq` lets two sheets that share their cells compare without reading them.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub input: Rc<str>,
     pub style: Style,
@@ -382,16 +384,32 @@ impl Sheet {
         r
     }
 
-    /// Inserts or deletes whole rows or columns, and every formula follows the cells it named.
+    /// Replaces each reference in every formula with what `f` makes of it, or `#REF!` for `None`.
+    pub fn rewrite(&mut self, f: impl Fn(&Reference) -> Option<Reference>) {
+        let changed: Vec<(Pos, String)> = (self.cells.iter())
+            .filter(|(_, c)| c.is_formula())
+            .map(|(p, c)| (*p, parse::rewrite(&c.input, &f)))
+            .filter(|(p, input)| self.input(*p) != input)
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        let cells = Rc::make_mut(&mut self.cells);
+        for (p, input) in changed {
+            if let Some(cell) = cells.get_mut(&p) {
+                cell.input = input.into();
+            }
+        }
+    }
+
+    /// Inserts or deletes whole rows or columns. Formulas keep what they say: `Book::splice` has
+    /// them follow the cells they name.
     pub fn splice(&mut self, edit: Splice) {
         let old = std::mem::take(Rc::make_mut(&mut self.cells));
         let cells = old
             .into_iter()
-            .filter_map(|(p, mut c)| {
+            .filter_map(|(p, c)| {
                 let p = edit.moved_pos(p)?;
-                if c.is_formula() {
-                    c.input = parse::splice_input(&c.input, edit).into();
-                }
                 (p.col < MAX_COLS && p.row < MAX_ROWS).then_some((p, c))
             })
             .collect();
@@ -419,7 +437,7 @@ impl Sheet {
     fn is_total(&self, p: Pos) -> bool {
         parse::references(self.input(p))
             .iter()
-            .any(|(r, _)| r.rect().rows() > 1)
+            .any(|(r, _)| r.tab.is_none() && r.rect().rows() > 1)
     }
 
     /// The part of a selection a sort reorders: its filled rows, without the header or a total
@@ -494,8 +512,13 @@ impl Sheet {
             for col in region.min.col..=region.max.col {
                 let mut cell = old.get(&Pos::new(col, *from)).cloned().unwrap_or_default();
                 if cell.is_formula() {
-                    cell.input =
-                        parse::shift_input(&cell.input, 0, i64::from(to) - i64::from(*from)).into();
+                    let by = i64::from(to) - i64::from(*from);
+                    // The other tabs' rows stay where they are.
+                    let moved = parse::rewrite(&cell.input, |r| match r.tab {
+                        Some(_) => Some(r.clone()),
+                        None => r.shifted(0, by),
+                    });
+                    cell.input = moved.into();
                 }
                 self.put(Pos::new(col, to), cell);
             }
@@ -705,24 +728,30 @@ impl Series {
     }
 }
 
-/// Computes a sheet's values, keeping parsed formulas between runs.
+/// Computes every tab's values, keeping parsed formulas between runs.
 #[derive(Default)]
 pub struct Calc {
-    values: Values,
+    tabs: Vec<Results>,
     parsed: HashMap<Rc<str>, Rc<Formula>>,
     seed: StdCell<u64>,
 }
 
+/// What one tab's cells come to.
+#[derive(Default)]
+pub struct Results {
+    values: Values,
+}
+
 struct Formula {
     expr: Expr,
-    reads: Vec<Rect>,
+    reads: Vec<Reference>,
 }
 
 impl Formula {
     fn new(input: &str) -> Self {
         let expr = parse::parse(&input[1..]).unwrap_or_else(Expr::Err);
         let mut reads = Vec::new();
-        expr.each_ref(&mut |r| reads.push(r.rect()));
+        expr.each_ref(&mut |r| reads.push(r.clone()));
         Self { expr, reads }
     }
 }
@@ -734,21 +763,16 @@ enum Mark {
 }
 
 impl Calc {
-    pub fn values(&self) -> &Values {
-        &self.values
-    }
-
-    pub fn value(&self, p: Pos) -> Value {
-        self.values
-            .get(&p)
-            .map_or(Value::Empty, |c| c.value.clone())
+    /// The results of the tab at `i` in the book last run.
+    pub fn tab(&self, i: usize) -> &Results {
+        &self.tabs[i]
     }
 
     /// Recomputes everything. `now` is the local date and time as a serial.
     ///
     /// Formulas run after the ones they read, off an explicit stack: a column of ten thousand
     /// running totals is ten thousand deep, more than a browser's call stack holds.
-    pub fn run(&mut self, sheet: &Sheet, now: f64) {
+    pub fn run(&mut self, book: &Book, now: f64) {
         self.seed.set(
             self.seed
                 .get()
@@ -756,64 +780,76 @@ impl Calc {
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 | 1,
         );
-        let mut formulas: BTreeMap<Pos, Rc<Formula>> = BTreeMap::new();
         let mut parsed = HashMap::with_capacity(self.parsed.len());
-        self.values.clear();
-        for (p, cell) in sheet.cells() {
-            if cell.is_formula() {
-                let f = parsed.entry(cell.input.clone()).or_insert_with(|| {
-                    self.parsed
-                        .get(&cell.input)
-                        .cloned()
-                        .unwrap_or_else(|| Rc::new(Formula::new(&cell.input)))
-                });
-                formulas.insert(*p, f.clone());
-            } else if !cell.input.is_empty() {
-                let value = if cell.style.format == Format::Text {
-                    Value::text(cell.input.clone())
-                } else {
-                    value::parse_literal(&cell.input).0
-                };
-                self.values.insert(
-                    *p,
-                    Computed {
-                        value,
-                        format: cell.style.format,
-                    },
-                );
+        let mut formulas: Vec<BTreeMap<Pos, Rc<Formula>>> = Vec::new();
+        self.tabs.clear();
+        for tab in book.tabs() {
+            let (mut found, mut values) = (BTreeMap::new(), Values::new());
+            for (p, cell) in tab.sheet.cells() {
+                if cell.is_formula() {
+                    let f = parsed.entry(cell.input.clone()).or_insert_with(|| {
+                        (self.parsed.get(&cell.input).cloned())
+                            .unwrap_or_else(|| Rc::new(Formula::new(&cell.input)))
+                    });
+                    found.insert(*p, f.clone());
+                } else if !cell.input.is_empty() {
+                    let value = if cell.style.format == Format::Text {
+                        Value::text(cell.input.clone())
+                    } else {
+                        value::parse_literal(&cell.input).0
+                    };
+                    let format = cell.style.format;
+                    values.insert(*p, Computed { value, format });
+                }
             }
+            formulas.push(found);
+            self.tabs.push(Results { values });
         }
         self.parsed = parsed;
 
-        let used = sheet.used();
-        let mut marks: HashMap<Pos, Mark> = HashMap::with_capacity(formulas.len());
-        let mut stack: Vec<Pos> = Vec::new();
-        for &root in formulas.keys() {
+        let bounds: Vec<Bounds> = (book.tabs().iter())
+            .map(|t| Bounds {
+                name: t.name.clone(),
+                used: t.sheet.used(),
+            })
+            .collect();
+        let count = formulas.iter().map(BTreeMap::len).sum();
+        let mut marks: HashMap<(usize, Pos), Mark> = HashMap::with_capacity(count);
+        let mut stack: Vec<(usize, Pos)> = Vec::new();
+        let roots = (formulas.iter().enumerate()).flat_map(|(t, f)| f.keys().map(move |p| (t, *p)));
+        for root in roots {
             stack.push(root);
-            while let Some(&p) = stack.last() {
-                match marks.get(&p) {
+            while let Some(&at) = stack.last() {
+                let (tab, p) = at;
+                let formula = &formulas[tab][&p];
+                let sheet = &book.tabs()[tab].sheet;
+                match marks.get(&at) {
                     Some(Mark::Done) => {
                         stack.pop();
                         continue;
                     }
                     Some(Mark::Open) => {}
                     None => {
-                        marks.insert(p, Mark::Open);
+                        marks.insert(at, Mark::Open);
                         let depth = stack.len();
                         let mut circular = false;
-                        for r in &formulas[&p].reads {
-                            for q in reads_in(&formulas, *r, used) {
-                                match marks.get(&q) {
+                        for r in &formula.reads {
+                            let Some(t) = tab_of(r, tab, &bounds) else {
+                                continue;
+                            };
+                            for q in reads_in(&formulas[t], r.rect(), bounds[t].used) {
+                                match marks.get(&(t, q)) {
                                     Some(Mark::Open) => circular = true,
                                     Some(Mark::Done) => {}
-                                    None => stack.push(q),
+                                    None => stack.push((t, q)),
                                 }
                             }
                         }
                         if circular {
                             stack.truncate(depth);
-                            self.finish(p, Value::Err(ErrorKind::Circular), Format::Auto, sheet);
-                            marks.insert(p, Mark::Done);
+                            let value = Value::Err(ErrorKind::Circular);
+                            self.tabs[tab].finish(p, value, Format::Auto, sheet);
+                            marks.insert(at, Mark::Done);
                             stack.pop();
                             continue;
                         }
@@ -823,23 +859,35 @@ impl Calc {
                     }
                 }
                 let env = Env {
-                    values: &self.values,
-                    used,
+                    results: &self.tabs,
+                    bounds: &bounds,
+                    tab,
                     at: p,
                     now,
                     seed: &self.seed,
                 };
-                let expr = &formulas[&p].expr;
-                let value = match env.eval(expr) {
+                let value = match env.eval(&formula.expr) {
                     Value::Empty => Value::Num(0.0),
                     v => v,
                 };
-                let format = env.format_of(expr);
-                self.finish(p, value, format, sheet);
-                marks.insert(p, Mark::Done);
+                let format = env.format_of(&formula.expr);
+                self.tabs[tab].finish(p, value, format, sheet);
+                marks.insert(at, Mark::Done);
                 stack.pop();
             }
         }
+    }
+}
+
+impl Results {
+    pub fn values(&self) -> &Values {
+        &self.values
+    }
+
+    pub fn value(&self, p: Pos) -> Value {
+        self.values
+            .get(&p)
+            .map_or(Value::Empty, |c| c.value.clone())
     }
 
     fn finish(&mut self, p: Pos, value: Value, inferred: Format, sheet: &Sheet) {

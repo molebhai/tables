@@ -1,6 +1,8 @@
 //! Cell positions, rectangles, and A1-style references as they appear in formula text.
 
 use std::fmt;
+use std::ops::Deref;
+use std::rc::Rc;
 
 /// The largest sheet a reference may name.
 pub const MAX_ROWS: u32 = 100_000;
@@ -80,6 +82,21 @@ impl fmt::Display for Rect {
     }
 }
 
+/// A rectangle in one of a table's tabs, by the tab's place among them.
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub tab: usize,
+    pub rect: Rect,
+}
+
+impl Deref for Area {
+    type Target = Rect;
+
+    fn deref(&self) -> &Rect {
+        &self.rect
+    }
+}
+
 /// `0 -> A`, `25 -> Z`, `26 -> AA`.
 pub fn col_name(mut col: u32) -> String {
     let mut out = Vec::new();
@@ -121,9 +138,11 @@ pub struct Corner {
     pub row: Option<Axis>,
 }
 
-/// A reference as written: `B2`, `$B$2:C9`, `A:A`, or `3:4`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A reference as written: `B2`, `$B$2:C9`, `A:A`, `3:4`, or `Jan!B2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
+    /// The tab it names, when it isn't the formula's own.
+    pub tab: Option<Rc<str>>,
     pub start: Corner,
     pub end: Option<Corner>,
 }
@@ -159,6 +178,7 @@ impl Reference {
             })
         };
         Some(Self {
+            tab: self.tab.clone(),
             start: corner(self.start)?,
             end: match self.end {
                 Some(c) => Some(corner(c)?),
@@ -179,16 +199,17 @@ impl Reference {
             c
         };
         let Some(a) = pick(self.start) else {
-            return Some(*self);
+            return Some(self.clone());
         };
         let Some(end) = self.end else {
             return edit.moved(a.at).map(|at| Self {
+                tab: self.tab.clone(),
                 start: put(self.start, at),
                 end: None,
             });
         };
         let Some(b) = pick(end) else {
-            return Some(*self);
+            return Some(self.clone());
         };
         let (lo, hi) = (a.at.min(b.at), a.at.max(b.at));
         let (lo, hi) = match edit.count {
@@ -206,6 +227,7 @@ impl Reference {
         };
         let (s, e) = if a.at <= b.at { (lo, hi) } else { (hi, lo) };
         Some(Self {
+            tab: self.tab.clone(),
             start: put(self.start, s),
             end: Some(put(end, e)),
         })
@@ -253,8 +275,32 @@ impl fmt::Display for Corner {
     }
 }
 
+/// Whether a formula can write a tab's name without quotes: one word that can't be taken for a
+/// number or a cell.
+fn is_plain(name: &str) -> bool {
+    let letters = name.chars().take_while(char::is_ascii_alphabetic).count();
+    let digits = &name[letters..];
+    let cell = (1..=3).contains(&letters)
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    let starts = name.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    starts && !cell && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// What a formula writes before a cell to say which tab it's in: `Jan!` or `'Q1 plan'!`.
+pub fn tab_prefix(name: &str) -> String {
+    if is_plain(name) {
+        format!("{name}!")
+    } else {
+        format!("'{}'!", name.replace('\'', "''"))
+    }
+}
+
 impl fmt::Display for Reference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(tab) = &self.tab {
+            write!(f, "{}", tab_prefix(tab))?;
+        }
         write!(f, "{}", self.start)?;
         if let Some(end) = self.end {
             write!(f, ":{end}")?;

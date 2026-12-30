@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use super::date;
 use super::eval::{Arg, Env, Res};
 use super::parse::Expr;
-use super::refs::{Pos, Rect};
+use super::refs::{Area, Pos, Rect};
 use super::value::{ErrorKind, Format, Value, display, grouped, round_half_up};
 
 pub struct Function {
@@ -194,7 +194,7 @@ impl Args<'_, '_> {
         Ok(self.raw(i)?.as_text()?.to_string())
     }
 
-    fn range(&self, i: usize) -> Res<Rect> {
+    fn range(&self, i: usize) -> Res<Area> {
         match self.args.get(i).map(|e| self.env.arg(e)) {
             Some(Arg::Range(r)) => Ok(r),
             Some(Arg::Val(Value::Err(e))) => Err(e),
@@ -268,7 +268,6 @@ impl Args<'_, '_> {
             return Err(BAD);
         }
         let offset = |r: Rect, p: Pos| (p.col - r.min.col, p.row - r.min.row);
-        let at = |r: Rect, o: (u32, u32)| self.env.get(Pos::new(r.min.col + o.0, r.min.row + o.1));
         // Start from a criterion only filled cells can meet when there is one.
         let lead = pairs.iter().position(|(_, c)| !c.matches(&Value::Empty));
         let hits: Vec<(u32, u32)> = match lead {
@@ -277,14 +276,14 @@ impl Args<'_, '_> {
                 self.env
                     .filled(*r)
                     .filter(|(_, v)| c.matches(v))
-                    .map(|(p, _)| offset(*r, p))
+                    .map(|(p, _)| offset(r.rect, p))
                     .collect()
             }
-            None => self
-                .env
-                .clip(shape)
-                .map_or_else(Vec::new, |r| r.iter().map(|p| offset(shape, p)).collect()),
+            None => self.env.clip(shape).map_or_else(Vec::new, |r| {
+                r.iter().map(|p| offset(shape.rect, p)).collect()
+            }),
         };
+        let at = |r: Area, o: (u32, u32)| self.env.cell(r, o.0, o.1);
         Ok(hits
             .into_iter()
             .filter(|o| pairs.iter().all(|(r, c)| c.matches(&at(*r, *o))))
@@ -292,17 +291,14 @@ impl Args<'_, '_> {
     }
 
     /// The numbers in `target` at the offsets that match.
-    fn matched_nums(&self, target: Rect, from: usize) -> Res<Vec<f64>> {
+    fn matched_nums(&self, target: Area, from: usize) -> Res<Vec<f64>> {
         self.nums_at(target, self.matching(from)?)
     }
 
-    fn nums_at(&self, target: Rect, hits: Vec<(u32, u32)>) -> Res<Vec<f64>> {
+    fn nums_at(&self, target: Area, hits: Vec<(u32, u32)>) -> Res<Vec<f64>> {
         let mut out = Vec::new();
         for (c, r) in hits {
-            match self
-                .env
-                .get(Pos::new(target.min.col + c, target.min.row + r))
-            {
+            match self.env.cell(target, c, r) {
                 Value::Num(n) => out.push(n),
                 Value::Err(e) => return Err(e),
                 _ => {}
@@ -313,7 +309,7 @@ impl Args<'_, '_> {
 
     /// The index of a value along a one-dimensional range. `approx` finds the last value not
     /// greater than it, in ascending data.
-    fn position(&self, want: &Value, r: Rect, approx: bool) -> Res<u32> {
+    fn position(&self, want: &Value, r: Area, approx: bool) -> Res<u32> {
         let vertical = r.cols() == 1;
         if !vertical && r.rows() != 1 {
             return Err(ErrorKind::NA);
@@ -611,7 +607,7 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
             )
         }
         "SUMPRODUCT" => {
-            let rects: Vec<Rect> = (0..a.len()).map(|i| a.range(i)).collect::<Res<_>>()?;
+            let rects: Vec<Area> = (0..a.len()).map(|i| a.range(i)).collect::<Res<_>>()?;
             let first = *rects.first().ok_or(BAD)?;
             if rects
                 .iter()
@@ -624,7 +620,7 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                 let (dc, dr) = (p.col - first.min.col, p.row - first.min.row);
                 let mut product = 1.0;
                 for r in &rects {
-                    product *= match env.get(Pos::new(r.min.col + dc, r.min.row + dr)) {
+                    product *= match env.cell(*r, dc, dr) {
                         Value::Num(n) => n,
                         Value::Err(e) => return Err(e),
                         _ => 0.0,
@@ -786,19 +782,15 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
                 return Err(ErrorKind::Ref);
             }
             let k = index as u32 - 1;
-            let (keys, at): (Rect, fn(Rect, u32, u32) -> Pos) = if vertical {
-                (
-                    Rect::new(r.min, Pos::new(r.min.col, r.max.row)),
-                    |r, i, k| Pos::new(r.min.col + k, r.min.row + i),
-                )
+            let last = if vertical {
+                Pos::new(r.min.col, r.max.row)
             } else {
-                (
-                    Rect::new(r.min, Pos::new(r.max.col, r.min.row)),
-                    |r, i, k| Pos::new(r.min.col + i, r.min.row + k),
-                )
+                Pos::new(r.max.col, r.min.row)
             };
-            let i = a.position(&want, keys, approx)?;
-            zero_if_empty(env.get(at(r, i, k)))
+            let rect = Rect::new(r.min, last);
+            let i = a.position(&want, Area { rect, ..r }, approx)?;
+            let (dc, dr) = if vertical { (k, i) } else { (i, k) };
+            zero_if_empty(env.cell(r, dc, dr))
         }
         "XLOOKUP" => {
             let (keys, results) = (a.range(1)?, a.range(2)?);
@@ -808,7 +800,7 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
             match a.position(&a.val(0)?, keys, false) {
                 Ok(i) => {
                     let (dc, dr) = if keys.cols() == 1 { (0, i) } else { (i, 0) };
-                    zero_if_empty(env.get(Pos::new(results.min.col + dc, results.min.row + dr)))
+                    zero_if_empty(env.cell(results, dc, dr))
                 }
                 Err(_) if a.has(3) => a.raw(3),
                 Err(e) => Err(e),
@@ -838,10 +830,7 @@ pub fn call(env: &Env<'_>, name: &str, args: &[Expr]) -> Res<Value> {
             if row < 1 || col < 1 || row > i64::from(r.rows()) || col > i64::from(r.cols()) {
                 return Err(ErrorKind::Ref);
             }
-            zero_if_empty(env.get(Pos::new(
-                r.min.col + col as u32 - 1,
-                r.min.row + row as u32 - 1,
-            )))
+            zero_if_empty(env.cell(r, col as u32 - 1, row as u32 - 1))
         }
         "CHOOSE" => {
             let i = a.int(0)?;

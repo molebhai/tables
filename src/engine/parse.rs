@@ -2,8 +2,9 @@
 //! be highlighted while editing and rewritten in place when cells move.
 
 use std::ops::Range;
+use std::rc::Rc;
 
-use super::refs::{Axis, Corner, MAX_ROWS, Reference, Splice, col_index};
+use super::refs::{Axis, Corner, MAX_ROWS, Reference, col_index};
 use super::value::ErrorKind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +82,25 @@ pub fn tokenize(src: &str) -> (Vec<Token>, bool) {
     let mut i = 0;
     while i < b.len() {
         let start = i;
+        if let Some((tab, len)) = scan_tab(&src[i..]) {
+            i += len;
+            let gone = ErrorKind::Ref.text();
+            let tok = if src[i..].starts_with(gone) {
+                i += gone.len();
+                Tok::Err(ErrorKind::Ref)
+            } else if let Some((mut reference, len)) = scan_ref(&src[i..]) {
+                i += len;
+                reference.tab = Some(tab);
+                Tok::Ref(reference)
+            } else {
+                return (out, false);
+            };
+            out.push(Token {
+                tok,
+                span: start..i,
+            });
+            continue;
+        }
         let tok = match b[i] {
             c if c.is_ascii_whitespace() => {
                 i += 1;
@@ -197,6 +217,27 @@ fn scan_number(b: &[u8]) -> usize {
     i
 }
 
+/// A tab's name at the start of `s`, and its length with the `!` after it: `Jan!` or
+/// `'Bob''s share'!`.
+fn scan_tab(s: &str) -> Option<(Rc<str>, usize)> {
+    if !s.starts_with('\'') {
+        let len = s.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.'))?;
+        return (len > 0 && s[len..].starts_with('!')).then(|| (s[..len].into(), len + 1));
+    }
+    let mut name = String::new();
+    let mut i = 1;
+    loop {
+        let end = i + s[i..].find('\'')?;
+        name.push_str(&s[i..end]);
+        i = end + 2;
+        match s.as_bytes().get(end + 1) {
+            Some(b'\'') => name.push('\''),
+            Some(b'!') if !name.is_empty() => return Some((name.into(), i)),
+            _ => return None,
+        }
+    }
+}
+
 /// A reference at the start of `s` and its length. `LOG10(` and `A1B` are names, not references.
 fn scan_ref(s: &str) -> Option<(Reference, usize)> {
     let b = s.as_bytes();
@@ -215,7 +256,10 @@ fn scan_ref(s: &str) -> Option<(Reference, usize)> {
     }
     match b.get(len) {
         Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'(' | b'.' | b'$') => None,
-        _ => Some((Reference { start, end }, len)),
+        _ => {
+            let tab = None;
+            Some((Reference { tab, start, end }, len))
+        }
     }
 }
 
@@ -398,7 +442,8 @@ pub fn references(input: &str) -> Vec<(Reference, Range<usize>)> {
         .collect()
 }
 
-fn rewrite(input: &str, f: impl Fn(&Reference) -> Option<Reference>) -> String {
+/// The input with each reference replaced by what `f` makes of it, or by `#REF!` for `None`.
+pub fn rewrite(input: &str, f: impl Fn(&Reference) -> Option<Reference>) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last = 0;
     for (r, span) in references(input) {
@@ -416,9 +461,4 @@ fn rewrite(input: &str, f: impl Fn(&Reference) -> Option<Reference>) -> String {
 /// The input as it reads copied `dcol` columns right and `drow` rows down.
 pub fn shift_input(input: &str, dcol: i64, drow: i64) -> String {
     rewrite(input, |r| r.shifted(dcol, drow))
-}
-
-/// The input after rows or columns are inserted or deleted.
-pub fn splice_input(input: &str, edit: Splice) -> String {
-    rewrite(input, |r| r.spliced(edit))
 }

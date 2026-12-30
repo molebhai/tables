@@ -7,6 +7,9 @@ use crate::app::App;
 use crate::engine::Pos;
 use crate::store::{self, Doc};
 
+#[path = "tab_tests.rs"]
+mod tabs;
+
 struct Window {
     rt: Runtime<App>,
 }
@@ -148,7 +151,10 @@ impl Window {
     }
 
     fn shown(&self, name: &str) -> String {
-        self.rt.state.calc.display(self.rt.state.sheet(), pos(name))
+        self.rt
+            .state
+            .results()
+            .display(self.rt.state.sheet(), pos(name))
     }
 
     fn selected(&self) -> String {
@@ -404,8 +410,8 @@ fn fills_come_in_shades_and_older_tailwind_fills_still_draw() {
     assert!(saved.contains(r#""fill":"Deep Blue""#), "{saved}");
     assert!(saved.contains(r#""fill":"Blue""#), "{saved}");
     let older = saved.replace(r#""fill":"Deep Blue""#, r#""fill":"Sky 400""#);
-    let back = store::Saved::parse(&older).unwrap().sheet();
-    let fill = back.style(pos("A1")).fill.unwrap();
+    let back = store::Saved::parse(&older).unwrap().book();
+    let fill = back.tabs()[0].sheet.style(pos("A1")).fill.unwrap();
     assert_eq!(fill.fixed(), Some(0x00BCFF));
     assert_eq!(String::from(fill), "Sky 400");
 }
@@ -567,7 +573,7 @@ fn a_saved_table_opens_as_it_was() {
     store::save_ids(&mut prefs, std::slice::from_ref(doc));
     let back: Vec<Doc> = store::load(&prefs).unwrap();
     assert_eq!((back.len(), back[0].title.as_str()), (1, "Monthly Budget"));
-    assert!(back[0].sheet == doc.sheet);
+    assert!(back[0].book == doc.book);
 }
 
 #[test]
@@ -641,7 +647,7 @@ fn a_deleted_table_is_kept_for_thirty_days() {
     let day = 86_400_000;
     let mut deleted = Vec::new();
     for (id, days) in [("old", 30), ("recent", 29)] {
-        let doc = Doc::new(id.into(), id.into(), 0, Default::default());
+        let doc = Doc::new(id.into(), id.into(), 0, crate::engine::Sheet::default());
         store::save(&mut prefs, &doc);
         deleted.push(store::Deleted {
             doc,
@@ -851,7 +857,7 @@ mod agent {
         let docs = store::load(&Prefs::at(&path)).unwrap();
         let input = |id: &str| {
             let doc = docs.iter().find(|d| d.id == id).unwrap();
-            doc.sheet.input(pos("H90")).to_string()
+            doc.sheet().input(pos("H90")).to_string()
         };
         assert_eq!(
             (input(&other), input(&open)),

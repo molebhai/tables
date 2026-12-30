@@ -18,6 +18,7 @@ mod store;
 mod swipe;
 #[cfg(not(target_arch = "wasm32"))]
 mod sync;
+mod tabs;
 mod theme;
 mod ui;
 #[cfg(test)]
@@ -117,7 +118,14 @@ fn menus() -> Vec<MenuItem<App>> {
         item!("Table", "Sort Descending", "sort-down"),
         item!("Table", "Fill Down", "fill-down", "cmd+d"),
         item!("Table", "Fill Right", "fill-right", "cmd+r"),
+        MenuItem::separator().menu("Table"),
+        item!("Table", "New Tab", "tab-new", "cmd+t"),
+        item!("Table", "Rename Tab", "tab-rename"),
+        item!("Table", "Duplicate Tab", "tab-duplicate"),
+        item!("Table", "Delete Tab", "tab-delete"),
         item!("View", "Show or Hide Sidebar", "sidebar", "cmd+\\"),
+        item!("View", "Next Tab", "tab-next", "cmd+shift+]"),
+        item!("View", "Previous Tab", "tab-previous", "cmd+shift+["),
     ]
 }
 

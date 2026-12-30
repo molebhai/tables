@@ -8,11 +8,12 @@ use rune::time::{SystemTime, UNIX_EPOCH};
 use rune::{LocalTime, PopupMenuRequest, TextEdit, Tx};
 
 use crate::edit::Editing;
-use crate::engine::{Calc, Cell, Pos, Rect, Sheet, date};
+use crate::engine::{Book, Calc, Cell, Pos, Rect, Results, Sheet, date};
 use crate::grid::{self, Band};
 use crate::samples;
 use crate::store::{self, Deleted, Doc, Selection};
 use crate::swipe::Swipe;
+use crate::tabs::TabDrag;
 
 /// What the app calls itself.
 pub const NAME: &str = "Tables Plus";
@@ -38,6 +39,8 @@ pub struct Clip {
     /// then this no longer applies.
     pub text: String,
     pub doc: String,
+    /// The tab they came from, by id.
+    pub tab: u32,
     pub rect: Rect,
     pub cells: Vec<Cell>,
     pub cut: bool,
@@ -62,12 +65,16 @@ pub struct App {
     pub docs: Vec<Doc>,
     /// Index into `docs` of the table on screen.
     pub open: usize,
-    pub calc: Calc,
+    calc: Calc,
     pub editing: Option<Editing>,
     /// The text being edited in a cell or the formula bar.
     pub input: TextEdit,
     pub title: TextEdit,
     pub search: TextEdit,
+    /// The tab being renamed, and its name so far.
+    pub naming: Option<u32>,
+    pub tab_name: TextEdit,
+    pub tab_drag: Option<TabDrag>,
     pub sidebar: bool,
     pub popover: Option<Popover>,
     /// A context menu on platforms without native ones.
@@ -140,6 +147,9 @@ impl App {
             input: TextEdit::new(""),
             title: TextEdit::new(""),
             search: TextEdit::new(""),
+            naming: None,
+            tab_name: TextEdit::new(""),
+            tab_drag: None,
             sidebar: true,
             popover: None,
             menu: None,
@@ -182,7 +192,23 @@ impl App {
     }
 
     pub fn sheet(&self) -> &Sheet {
-        &self.doc().sheet
+        self.doc().sheet()
+    }
+
+    /// What the cells of the tab on screen come to.
+    pub fn results(&self) -> &Results {
+        self.calc.tab(self.doc().place())
+    }
+
+    /// What the cells of every tab in the open table come to.
+    pub fn calc(&self) -> &Calc {
+        &self.calc
+    }
+
+    /// The entry in progress, when it's in the tab on screen. A formula's stays open while other
+    /// tabs are looked through for cells to name.
+    pub fn editing_here(&self) -> Option<&Editing> {
+        (self.editing.as_ref()).filter(|e| e.tab == self.doc().tab)
     }
 
     pub fn sel(&self) -> Selection {
@@ -193,39 +219,75 @@ impl App {
         self.open = i;
         self.title = TextEdit::new(self.doc().title.clone());
         self.editing = None;
+        self.naming = None;
+        self.recalc();
+        self.at_rest([0.0, 0.0]);
+    }
+
+    /// Starts afresh on a tab just put on screen, scrolled to where it was left.
+    fn at_rest(&mut self, scroll: [f32; 2]) {
         self.popover = None;
         self.hold = None;
         self.tab_from = None;
-        self.scroll.set([0.0, 0.0]);
-        self.recalc();
+        self.tab_drag = None;
+        self.scroll.set(scroll);
         self.band = grid::band(self);
     }
 
-    pub fn recalc(&mut self) {
-        let sheet = self.doc().sheet.clone();
-        self.calc.run(&sheet, now_serial());
-    }
-
-    /// Runs one undoable change to the open table.
-    pub fn change(&mut self, tx: &mut Tx, f: impl FnOnce(&mut Sheet)) {
-        self.change_at(self.open, tx, f);
-    }
-
-    /// Runs one undoable change to the table at `i`, which then heads the list.
-    pub fn change_at(&mut self, i: usize, tx: &mut Tx, f: impl FnOnce(&mut Sheet)) {
-        let doc = &mut self.docs[i];
-        let before = (doc.sheet.clone(), doc.sel);
-        f(&mut doc.sheet);
-        if doc.sheet == before.0 {
+    /// Puts a tab of the open table on screen, leaving any entry in progress open.
+    pub fn show_tab(&mut self, id: u32, tx: &mut Tx) {
+        if self.doc().tab == id || self.doc().book.get(id).is_none() {
             return;
         }
-        doc.select(doc.sel);
+        let from = self.scroll.get();
+        let to = self.doc_mut().turn_to(id, from);
+        self.turned(to, tx);
+    }
+
+    fn turned(&mut self, scroll: [f32; 2], tx: &mut Tx) {
+        self.at_rest(scroll);
+        tx.scroll_to_instant(grid::SCROLLER, scroll[0], scroll[1]);
+        tx.scroll_into_view_in("tabs", format!("tab-{}", self.doc().tab));
+        tx.instant();
+    }
+
+    pub fn recalc(&mut self) {
+        self.calc.run(&self.docs[self.open].book, now_serial());
+    }
+
+    /// Runs one undoable change to the tab on screen.
+    pub fn change(&mut self, tx: &mut Tx, f: impl FnOnce(&mut Sheet)) {
+        self.change_at(self.open, self.doc().tab, tx, f);
+    }
+
+    /// Runs one undoable change to a tab of the table at `i`, which then heads the list.
+    pub fn change_at(&mut self, i: usize, tab: u32, tx: &mut Tx, f: impl FnOnce(&mut Sheet)) {
+        self.change_book(i, tx, |book| {
+            if let Some(sheet) = book.sheet_mut(tab) {
+                f(sheet);
+            }
+        });
+    }
+
+    /// Runs one undoable change to the whole table at `i`, which then heads the list.
+    pub fn change_book(&mut self, i: usize, tx: &mut Tx, f: impl FnOnce(&mut Book)) {
+        let was_open = i == self.open;
+        let doc = &mut self.docs[i];
+        let (before, place) = (doc.step(), doc.place());
+        f(&mut doc.book);
+        if doc.book == before.book {
+            return;
+        }
+        let turned = doc.stay(place);
         doc.undo.push(before);
         if doc.undo.len() > UNDO_LIMIT {
             doc.undo.remove(0);
         }
         doc.redo.clear();
         self.touched_at(i, tx);
+        if let Some(scroll) = turned.filter(|_| was_open) {
+            self.turned(scroll, tx);
+        }
     }
 
     fn touched(&mut self, tx: &mut Tx) {
@@ -259,20 +321,34 @@ impl App {
             self.restore(&id, tx);
             return;
         }
+        let scroll = self.scroll.get();
         let doc = self.doc_mut();
+        let now = doc.step();
         let (from, to) = if redo {
             (&mut doc.redo, &mut doc.undo)
         } else {
             (&mut doc.undo, &mut doc.redo)
         };
-        let Some((sheet, sel)) = from.pop() else {
+        let Some(step) = from.pop() else {
             return;
         };
-        to.push((
-            std::mem::replace(&mut doc.sheet, sheet),
-            std::mem::replace(&mut doc.sel, sel),
-        ));
+        // Shows what changes, which may be in a tab the person has since left.
+        let changes = |id: u32| step.book.get(id) != now.book.get(id);
+        let shown = if changes(step.tab) {
+            step.tab
+        } else {
+            let other = step.book.tabs().iter().find(|t| changes(t.id));
+            other.map_or(step.tab, |t| t.id)
+        };
+        to.push(now);
+        doc.book = step.book;
+        let turned = (doc.tab != shown).then(|| doc.turn_to(shown, scroll));
+        let sel = if shown == step.tab { step.sel } else { doc.sel };
+        doc.select(sel);
         self.touched(tx);
+        if let Some(scroll) = turned {
+            self.turned(scroll, tx);
+        }
         grid::reveal(self, self.sel().active, tx);
     }
 
@@ -302,6 +378,7 @@ impl App {
     /// Leaves whatever is being edited, keeping it.
     pub fn settle(&mut self, tx: &mut Tx) {
         self.commit(tx);
+        self.finish_naming(tx);
         self.rename(tx);
         self.save();
     }
@@ -320,12 +397,12 @@ impl App {
         }
     }
 
-    pub fn new_doc(&mut self, title: &str, sheet: Sheet, tx: &mut Tx) {
+    pub fn new_doc(&mut self, title: &str, book: impl Into<Book>, tx: &mut Tx) {
         self.swipe.close();
         self.settle(tx);
         self.search.clear();
         self.showing_deleted = false;
-        self.add_doc(title, sheet);
+        self.add_doc(title, book);
         self.show(0);
         self.touched(tx);
         tx.scroll_to_instant(grid::SCROLLER, 0.0, 0.0);
@@ -334,22 +411,22 @@ impl App {
     }
 
     /// Puts a new table at the top of the list, leaving the open one on screen.
-    pub fn add_doc(&mut self, title: &str, sheet: Sheet) {
+    pub fn add_doc(&mut self, title: &str, book: impl Into<Book>) {
         let now = now_ms();
         let mut id = now;
         while self.docs.iter().any(|d| d.id == id.to_string()) {
             id += 1;
         }
         self.docs
-            .insert(0, Doc::new(id.to_string(), title.into(), now, sheet));
+            .insert(0, Doc::new(id.to_string(), title.into(), now, book));
         self.open += 1;
     }
 
     pub fn duplicate_doc(&mut self, id: &str, tx: &mut Tx) {
         self.settle(tx);
         if let Some(d) = self.docs.iter().find(|d| d.id == id) {
-            let (title, sheet) = (format!("{} copy", d.title), d.sheet.clone());
-            self.new_doc(&title, sheet, tx);
+            let (title, book) = (format!("{} copy", d.title), d.book.clone());
+            self.new_doc(&title, book, tx);
         }
     }
 
@@ -442,7 +519,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn take(&mut self, id: &str, saved: store::Saved) {
         let (title, modified) = (saved.title.clone(), saved.modified);
-        let sheet = saved.sheet();
+        let book = saved.book();
         let Some(i) = self.docs.iter().position(|d| d.id == id) else {
             // An edit elsewhere outlives deleting it here.
             if self.deleted.iter().any(|d| d.doc.id == id) {
@@ -450,7 +527,7 @@ impl App {
                 self.undeletes.retain(|u| u != id);
                 store::save_deleted(&mut self.prefs, &self.deleted);
             }
-            let doc = Doc::new(id.into(), title, modified, sheet);
+            let doc = Doc::new(id.into(), title, modified, book);
             store::save(&mut self.prefs, &doc);
             self.docs.push(doc);
             return;
@@ -460,13 +537,17 @@ impl App {
         }
         let doc = &mut self.docs[i];
         (doc.title, doc.modified) = (title, modified);
-        doc.undo
-            .push((std::mem::replace(&mut doc.sheet, sheet), doc.sel));
+        let place = doc.place();
+        doc.undo.push(doc.step());
         doc.redo.clear();
-        doc.select(doc.sel);
+        doc.book = book;
+        let turned = doc.stay(place);
         store::save(&mut self.prefs, doc);
         if i == self.open {
             self.recalc();
+            if let Some(scroll) = turned {
+                self.at_rest(scroll);
+            }
             self.band = grid::band(self);
         }
     }
@@ -506,10 +587,10 @@ impl App {
         docs.filter(move |d| {
             q.is_empty()
                 || d.title.to_lowercase().contains(&q)
-                || d.sheet
-                    .cells()
-                    .values()
-                    .any(|c| c.input.to_lowercase().contains(&q))
+                || d.book.tabs().iter().any(|t| {
+                    t.name.to_lowercase().contains(&q)
+                        || (t.sheet.cells().values()).any(|c| c.input.to_lowercase().contains(&q))
+                })
         })
     }
 }

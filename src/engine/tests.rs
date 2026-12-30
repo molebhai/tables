@@ -23,14 +23,18 @@ fn sheet(cells: &[(&str, &str)]) -> Sheet {
     s
 }
 
-fn calc(s: &Sheet) -> Calc {
+fn calc(b: &Book) -> Calc {
     let mut c = Calc::default();
-    c.run(s, now());
+    c.run(b, now());
     c
 }
 
 fn shown(s: &Sheet, p: &str) -> String {
-    calc(s).display(s, pos(p))
+    shown_in(&s.clone().into(), 0, p)
+}
+
+fn shown_in(b: &Book, tab: usize, p: &str) -> String {
+    calc(b).tab(tab).display(&b.tabs()[tab].sheet, pos(p))
 }
 
 /// What a formula shows on its own, or beside a small table of data.
@@ -85,7 +89,7 @@ fn spark_keeps_the_numbers_and_reads_as_blocks_in_text() {
         };
         s.enter(Pos::new(0, r), n);
     }
-    let Value::Spark(ns) = calc(&s).value(pos("B1")) else {
+    let Value::Spark(ns) = calc(&s.clone().into()).tab(0).value(pos("B1")) else {
         panic!("not a line");
     };
     assert!(ns.len() < 250 && ns.contains(&90.0), "{}", ns.len());
@@ -354,7 +358,10 @@ fn a_very_long_chain_of_formulas_computes() {
         s.enter(Pos::new(0, r), &format!("=A{r}+1"));
     }
     s.enter(Pos::new(1, 0), "=A20000");
-    assert_eq!(calc(&s).value(Pos::new(1, 0)), Value::Num(20_000.0));
+    assert_eq!(
+        calc(&s.clone().into()).tab(0).value(Pos::new(1, 0)),
+        Value::Num(20_000.0)
+    );
     let nested = format!("={}1{}", "(".repeat(5000), ")".repeat(5000));
     assert_eq!(
         show(&nested),
@@ -372,6 +379,12 @@ fn copied_formulas_shift_only_relative_references() {
     assert_eq!(parse::shift_input("=A1+B5", -1, 0), "=#REF!+A5");
 }
 
+fn spliced(s: &Sheet, edit: Splice) -> Sheet {
+    let mut b = Book::from(s.clone());
+    b.splice(b.tabs()[0].id, edit);
+    b.tabs()[0].sheet.clone()
+}
+
 #[test]
 fn formulas_follow_inserted_and_deleted_rows() {
     let base = sheet(&[
@@ -385,13 +398,14 @@ fn formulas_follow_inserted_and_deleted_rows() {
         ("C4", "=SUM(A:A)"),
     ]);
     let edited = |at, count| {
-        let mut s = base.clone();
-        s.splice(Splice {
-            cols: false,
-            at,
-            count,
-        });
-        s
+        spliced(
+            &base,
+            Splice {
+                cols: false,
+                at,
+                count,
+            },
+        )
     };
     let s = edited(1, 2);
     assert_eq!(s.input(pos("C1")), "=SUM(A1:A6)");
@@ -406,12 +420,14 @@ fn formulas_follow_inserted_and_deleted_rows() {
 
     let s = edited(1, -2);
     assert_eq!(s.input(pos("C1")), "=SUM(A1:A2)");
-    let mut s = base.clone();
-    s.splice(Splice {
-        cols: false,
-        at: 0,
-        count: -2,
-    });
+    let s = spliced(
+        &base,
+        Splice {
+            cols: false,
+            at: 0,
+            count: -2,
+        },
+    );
     assert_eq!(
         s.input(pos("C1")),
         "=SUM($A$1:A1)",
@@ -420,11 +436,14 @@ fn formulas_follow_inserted_and_deleted_rows() {
 
     let mut s = base;
     s.set_width(2, 200.0);
-    s.splice(Splice {
-        cols: true,
-        at: 0,
-        count: 1,
-    });
+    let s = spliced(
+        &s,
+        Splice {
+            cols: true,
+            at: 0,
+            count: 1,
+        },
+    );
     assert_eq!(s.input(pos("D1")), "=SUM(B1:B4)");
     assert_eq!(s.width(3), 200.0);
 }
@@ -450,7 +469,8 @@ fn sorting_moves_whole_rows_and_leaves_headers_and_totals() {
     s.header = true;
     let region = s.sort_region(pos("B3")).unwrap();
     assert_eq!(region, rect("A2:C4"));
-    s.sort(region, 1, false, calc(&s).values());
+    let values = calc(&s.clone().into()).tab(0).values().clone();
+    s.sort(region, 1, false, &values);
     let col = |c: &str| {
         (2..=5)
             .map(|r| shown(&s, &format!("{c}{r}")))
@@ -468,7 +488,7 @@ fn filling_continues_sequences() {
         s.fill(rect(src), rect(dst));
         rect(dst)
             .iter()
-            .map(|p| calc(&s).display(&s, p))
+            .map(|p| calc(&s.clone().into()).tab(0).display(&s, p))
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -531,4 +551,124 @@ fn column_names_round_trip() {
         assert_eq!(col_name(i), name);
         assert_eq!(refs::col_index(name), Some(i));
     }
+}
+
+/// Two months and a year that totals them.
+fn year() -> Book {
+    let month = |rent: &str| sheet(&[("A1", "Rent"), ("B1", rent), ("A2", "Food"), ("B2", "$50")]);
+    Book::new([
+        (
+            1,
+            "Year".into(),
+            sheet(&[
+                ("A1", "=Jan!B1+'Feb ''26'!B1"),
+                ("A2", "=SUM(Jan!B:B)"),
+                ("A3", "=VLOOKUP(\"food\",'Feb ''26'!A1:B2,2,FALSE)"),
+                ("A4", "=SUMIF(jan!A1:A2,\"Rent\",'feb ''26'!B1:B2)"),
+                ("A5", "=INDEX(Jan!A1:B2,2,1)"),
+            ]),
+        ),
+        (2, "Jan".into(), month("$100")),
+        (3, "Feb '26".into(), month("$200")),
+    ])
+}
+
+#[test]
+fn formulas_read_other_tabs() {
+    let b = year();
+    let show = |p| shown_in(&b, 0, p);
+    assert_eq!(show("A1"), "$300.00", "with the format of what they read");
+    assert_eq!(show("A2"), "$150.00");
+    assert_eq!(show("A3"), "$50.00");
+    assert_eq!(show("A4"), "$200.00", "names match in any case");
+    assert_eq!(show("A5"), "Food");
+}
+
+#[test]
+fn a_formula_naming_no_tab_or_going_round_through_one_shows_an_error() {
+    let mut b = year();
+    let jan = b.sheet_mut(2).unwrap();
+    jan.enter(pos("D1"), "=Mar!A1");
+    jan.enter(pos("D2"), "=Year!B9");
+    jan.enter(pos("D3"), "=Jan!#REF!");
+    b.sheet_mut(1).unwrap().enter(pos("B9"), "=Jan!D2");
+    assert_eq!(shown_in(&b, 1, "D1"), "#REF!");
+    assert_eq!(shown_in(&b, 1, "D3"), "#REF!");
+    let circular = value::ErrorKind::Circular.text();
+    assert!(shown_in(&b, 1, "D2") == circular || shown_in(&b, 0, "B9") == circular);
+    for wrong in ["=Jan!", "=!A1", "='Jan!A1", "=''!A1", "=Jan!SUM(A1)"] {
+        assert_eq!(show(wrong), "#ERROR!", "{wrong}");
+    }
+}
+
+#[test]
+fn a_tab_name_is_quoted_only_when_it_has_to_be() {
+    let named = |name: &str| {
+        let mut b = year();
+        b.rename(2, name).unwrap();
+        b.tabs()[0].sheet.input(pos("A2")).to_string()
+    };
+    assert_eq!(named("Q1 plan"), "=SUM('Q1 plan'!B:B)");
+    assert_eq!(named("Q1"), "=SUM('Q1'!B:B)", "or it would read as a cell");
+    assert_eq!(named("2026"), "=SUM('2026'!B:B)");
+    assert_eq!(named("Année_1"), "=SUM(Année_1!B:B)");
+    assert_eq!(named("Bob's"), "=SUM('Bob''s'!B:B)");
+}
+
+#[test]
+fn formulas_follow_a_tab_as_it_is_renamed_edited_and_deleted() {
+    let mut b = year();
+    let year = |b: &Book, p| b.tabs()[0].sheet.input(pos(p)).to_string();
+    b.rename(3, "March").unwrap();
+    assert_eq!(year(&b, "A1"), "=Jan!B1+March!B1");
+    assert_eq!(shown_in(&b, 0, "A1"), "$300.00");
+    assert!(b.rename(3, " jan ").is_err(), "that name is taken");
+    assert!(b.rename(3, "  ").is_err());
+    b.rename(2, "JAN").unwrap();
+
+    // A row inserted in one tab moves only what reads that tab.
+    let edit = Splice {
+        cols: false,
+        at: 0,
+        count: 1,
+    };
+    b.splice(2, edit);
+    assert_eq!(year(&b, "A1"), "=JAN!B2+March!B1");
+    b.splice(1, edit);
+    assert_eq!(year(&b, "A2"), "=JAN!B2+March!B1");
+
+    b.remove(3);
+    assert_eq!(year(&b, "A2"), "=JAN!B2+#REF!");
+    b.remove(2);
+    b.remove(1);
+    assert_eq!(b.tabs().len(), 1, "the last tab stays");
+}
+
+#[test]
+fn copying_shifts_references_to_other_tabs_and_sorting_leaves_them() {
+    assert_eq!(parse::shift_input("=Jan!A1+$A$1", 1, 1), "=Jan!B2+$A$1");
+    let mut s = sheet(&[
+        ("A1", "2"),
+        ("B1", "=Jan!C1+A1"),
+        ("A2", "1"),
+        ("B2", "=Jan!C2+A2"),
+    ]);
+    let values = calc(&s.clone().into()).tab(0).values().clone();
+    s.sort(rect("A1:B2"), 0, false, &values);
+    assert_eq!(s.input(pos("B1")), "=Jan!C2+A1");
+    assert_eq!(s.input(pos("B2")), "=Jan!C1+A2");
+}
+
+#[test]
+fn a_table_puts_right_tabs_it_cannot_use_as_given() {
+    let b = Book::new([
+        (1, "Jan".into(), Sheet::default()),
+        (1, "jan".into(), Sheet::default()),
+        (0, " ".into(), Sheet::default()),
+    ]);
+    let names: Vec<&str> = b.tabs().iter().map(|t| &*t.name).collect();
+    assert_eq!(names, ["Jan", "jan 2", "Sheet3"]);
+    let ids: Vec<u32> = b.tabs().iter().map(|t| t.id).collect();
+    assert_eq!(ids, [1, 2, 3]);
+    assert_eq!(Book::new([]).tabs().len(), 1);
 }

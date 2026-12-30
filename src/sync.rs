@@ -613,8 +613,8 @@ impl App {
                 }
                 To::KeepBoth(there) => {
                     if let Some(d) = self.docs.iter().find(|d| d.id == *id) {
-                        let (title, sheet) = (copy_title(&d.title), d.sheet.clone());
-                        self.add_doc(&title, sheet);
+                        let (title, book) = (copy_title(&d.title), d.book.clone());
+                        self.add_doc(&title, book);
                         store::save(&mut self.prefs, &self.docs[0]);
                     }
                     let hash = hash(&there);
@@ -795,8 +795,9 @@ mod tests {
 
         fn set(&mut self, id: &str, cell: &str) {
             let i = self.app.docs.iter().position(|d| d.id == id).unwrap();
+            let tab = self.app.docs[i].tab;
             self.app
-                .change_at(i, &mut self.tx, |s| s.enter(Pos::new(20, 0), cell));
+                .change_at(i, tab, &mut self.tx, |s| s.enter(Pos::new(20, 0), cell));
         }
 
         fn doc(&self, id: &str) -> Option<&Doc> {
@@ -804,7 +805,7 @@ mod tests {
         }
 
         fn cell(&self, id: &str) -> &str {
-            self.doc(id).unwrap().sheet.input(Pos::new(20, 0))
+            self.doc(id).unwrap().sheet().input(Pos::new(20, 0))
         }
 
         fn delete(&mut self, id: &str) {

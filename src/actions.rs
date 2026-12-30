@@ -5,7 +5,7 @@ use rune::{Key, KeyEvent, PopupItem, PopupMenu, Tx};
 use crate::app::{App, Clip, Popover};
 use crate::edit::Place;
 use crate::engine::{
-    Cell, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited,
+    Book, Cell, Format, HAlign, Pos, Rect, Splice, Style, Tint, Value, col_name, delimited, parse,
 };
 use crate::grid;
 use crate::store::Selection;
@@ -75,6 +75,9 @@ impl App {
             let id = match (c, shift) {
                 ('n', false) => "new",
                 ('\\', _) => "sidebar",
+                ('t', false) => "tab-new",
+                (']' | '}', true) => "tab-next",
+                ('[' | '{', true) => "tab-previous",
                 _ if tx.text_focused() => return false,
                 ('z', false) => "undo",
                 ('z', true) | ('y', _) => "redo",
@@ -134,6 +137,10 @@ impl App {
                 self.showing_deleted = !self.showing_deleted && !self.deleted.is_empty();
                 return true;
             }
+            "tab-next" | "tab-previous" => {
+                self.step_tab(id == "tab-previous", tx);
+                return true;
+            }
             #[cfg(unix)]
             "agents" => {
                 // The panel opens from the sidebar.
@@ -161,7 +168,11 @@ impl App {
         };
         let (w, h) = (i64::from(r.cols()), i64::from(r.rows()));
         match id {
-            "new" => self.new_doc("", Default::default(), tx),
+            "new" => self.new_doc("", Book::default(), tx),
+            "tab-new" => self.new_tab(tx),
+            "tab-rename" => self.begin_naming(self.doc().tab, tx),
+            "tab-duplicate" => self.duplicate_tab(self.doc().tab, tx),
+            "tab-delete" => self.delete_tab(self.doc().tab, tx),
             "undo" | "redo" => self.undo(tx, id == "redo"),
             "copy" | "cut" => self.copy(id == "cut", tx),
             "paste" => tx.request_paste(),
@@ -190,12 +201,12 @@ impl App {
             "text" => self.format(Format::Text, tx),
             "more-decimals" => self.decimals(1, tx),
             "fewer-decimals" => self.decimals(-1, tx),
-            "row-above" => self.change(tx, |s| s.splice(rows(r.min.row, h))),
-            "row-below" => self.change(tx, |s| s.splice(rows(r.max.row + 1, h))),
-            "col-left" => self.change(tx, |s| s.splice(cols(r.min.col, w))),
-            "col-right" => self.change(tx, |s| s.splice(cols(r.max.col + 1, w))),
+            "row-above" => self.splice(rows(r.min.row, h), tx),
+            "row-below" => self.splice(rows(r.max.row + 1, h), tx),
+            "col-left" => self.splice(cols(r.min.col, w), tx),
+            "col-right" => self.splice(cols(r.max.col + 1, w), tx),
             "delete-rows" => {
-                self.change(tx, |s| s.splice(rows(r.min.row, -h)));
+                self.splice(rows(r.min.row, -h), tx);
                 let active = self.sel().active;
                 self.select(
                     Pos::new(active.col, r.min.row),
@@ -203,7 +214,7 @@ impl App {
                 );
             }
             "delete-cols" => {
-                self.change(tx, |s| s.splice(cols(r.min.col, -w)));
+                self.splice(cols(r.min.col, -w), tx);
                 let active = self.sel().active;
                 self.select(
                     Pos::new(r.min.col, active.row),
@@ -239,6 +250,12 @@ impl App {
         true
     }
 
+    /// Inserts or deletes rows or columns in the tab on screen.
+    fn splice(&mut self, edit: Splice, tx: &mut Tx) {
+        let tab = self.doc().tab;
+        self.change_book(self.open, tx, |book| book.splice(tab, edit));
+    }
+
     /// The active cell's style, which the toolbar shows.
     pub fn style(&self) -> Style {
         self.sheet().style(self.sel().active)
@@ -246,7 +263,7 @@ impl App {
 
     /// The active cell's format, including one a formula took from its inputs.
     pub fn shown_format(&self) -> Format {
-        self.calc
+        self.results()
             .values()
             .get(&self.sel().active)
             .map_or(self.style().format, |c| c.format)
@@ -283,7 +300,7 @@ impl App {
 
     fn decimals(&mut self, by: i8, tx: &mut Tx) {
         // Step from what the active cell shows now.
-        let shown = self.calc.display(self.sheet(), self.sel().active);
+        let shown = self.results().display(self.sheet(), self.sel().active);
         let places = shown
             .split_once('.')
             .map_or(0, |(_, f)| f.bytes().take_while(u8::is_ascii_digit).count());
@@ -301,7 +318,7 @@ impl App {
             self.sheet().sort_region(Pos::new(col, sel.active.row))
         };
         if let Some(region) = region {
-            let values = self.calc.values().clone();
+            let values = self.results().values().clone();
             self.change(tx, |s| s.sort(region, col, descending, &values));
         }
     }
@@ -334,12 +351,12 @@ impl App {
     fn total(&mut self, id: &str, tx: &mut Tx) {
         let name = id.to_uppercase();
         let r = self.sheet().trim(self.sel().rect());
-        let numbers = self.calc.summary(r).numbers;
+        let numbers = self.results().summary(r).numbers;
         if !r.is_single() && numbers > 0 {
             let row = r.max.row + 1;
             let cols: Vec<u32> = (r.min.col..=r.max.col)
                 .filter(|c| {
-                    self.calc
+                    self.results()
                         .summary(Rect::new(Pos::new(*c, r.min.row), Pos::new(*c, r.max.row)))
                         .numbers
                         > 0
@@ -357,7 +374,8 @@ impl App {
             return;
         }
         let at = self.sel().active;
-        let number = |row: u32| matches!(self.calc.value(Pos::new(at.col, row)), Value::Num(_));
+        let number =
+            |row: u32| matches!(self.results().value(Pos::new(at.col, row)), Value::Num(_));
         let mut top = at.row;
         while top > 0 && number(top - 1) {
             top -= 1;
@@ -374,7 +392,7 @@ impl App {
         let rect = self.sheet().trim(self.sel().rect());
         let rows = (rect.min.row..=rect.max.row).map(|r| {
             (rect.min.col..=rect.max.col)
-                .map(|c| self.calc.display(self.sheet(), Pos::new(c, r)))
+                .map(|c| self.results().display(self.sheet(), Pos::new(c, r)))
                 .collect()
         });
         let text = delimited::write(rows, '\t');
@@ -386,6 +404,7 @@ impl App {
         self.clip = Some(Clip {
             text,
             doc: self.doc().id.clone(),
+            tab: self.doc().tab,
             rect,
             cells,
             cut,
@@ -414,12 +433,20 @@ impl App {
             };
             let dst = Rect::new(at.min, max);
             let (cells, cut, src) = (c.cells, c.cut && c.doc == self.doc().id, c.rect);
-            self.change(tx, |s| {
-                if cut {
+            let tab = self.doc().tab;
+            self.change_book(self.open, tx, |book| {
+                // What a moved formula reads stays in the tab it left.
+                let left = (book.get(c.tab))
+                    .filter(|t| cut && t.id != tab)
+                    .map(|t| t.name.clone());
+                if cut && let Some(s) = book.sheet_mut(c.tab) {
                     for p in src.iter() {
                         s.put(p, Cell::default());
                     }
                 }
+                let Some(s) = book.sheet_mut(tab) else {
+                    return;
+                };
                 for p in dst.iter() {
                     let (dc, dr) = ((p.col - dst.min.col) % w, (p.row - dst.min.row) % h);
                     let mut cell = cells[(dr * w + dc) as usize].clone();
@@ -428,8 +455,16 @@ impl App {
                             i64::from(p.col) - i64::from(src.min.col + dc),
                             i64::from(p.row) - i64::from(src.min.row + dr),
                         );
-                        cell.input =
-                            crate::engine::parse::shift_input(&cell.input, dcol, drow).into();
+                        cell.input = parse::shift_input(&cell.input, dcol, drow).into();
+                    } else if cell.is_formula()
+                        && let Some(left) = &left
+                    {
+                        let named = parse::rewrite(&cell.input, |r| {
+                            let mut r = r.clone();
+                            r.tab.get_or_insert_with(|| left.clone());
+                            Some(r)
+                        });
+                        cell.input = named.into();
                     }
                     s.put(p, cell);
                 }
@@ -467,12 +502,12 @@ impl App {
         self.select(landed.min, landed.max);
     }
 
-    /// The table as shown, for other spreadsheets.
+    /// The tab on screen as shown, for other spreadsheets.
     fn csv(&self) -> String {
         let (cols, rows) = self.sheet().used();
         let row = |r| {
             (0..cols)
-                .map(|c| self.calc.display(self.sheet(), Pos::new(c, r)))
+                .map(|c| self.results().display(self.sheet(), Pos::new(c, r)))
                 .collect()
         };
         delimited::write((0..rows).map(row), ',')
@@ -557,6 +592,13 @@ impl App {
         } else {
             &self.doc().title
         };
+        // A CSV file holds one tab.
+        let tabs = self.doc().book.tabs();
+        let name = if tabs.len() > 1 {
+            format!("{name} - {}", tabs[self.doc().place()].name)
+        } else {
+            name.to_string()
+        };
         let options = rune::FileDialogOptions {
             title: "Export CSV".into(),
             file_name: Some(format!("{}.csv", name.replace(['/', ':'], "-"))),
@@ -600,7 +642,7 @@ fn add_sorts(menu: PopupMenu, app: &App) -> PopupMenu {
             let heading = Pos::new(c, 0);
             let mut name = format!("Column {}", col_name(c));
             if sheet.header && !sheet.input(heading).is_empty() {
-                name = format!("{name} ({})", app.calc.display(sheet, heading));
+                name = format!("{name} ({})", app.results().display(sheet, heading));
             }
             PopupItem::new(format!("{id}:{c}"), name)
         });
@@ -683,7 +725,7 @@ pub fn more_menu(app: &App) -> PopupMenu {
     let m = m
         .item(PopupItem::new("import", "Import CSV…"))
         .item(PopupItem::new("export", "Export CSV…"));
-    m.item(PopupItem::new("copy-csv", "Copy Table as CSV"))
+    m.item(PopupItem::new("copy-csv", "Copy Tab as CSV"))
         .separator()
         .item(PopupItem::new("duplicate", "Duplicate Table"))
         .item(PopupItem::new("delete", "Delete Table").destructive(true))

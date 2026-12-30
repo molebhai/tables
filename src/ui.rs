@@ -10,10 +10,12 @@ use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 use crate::actions;
 use crate::app::{App, NAME, Popover, now_ms, now_serial};
 use crate::edit::Place;
+use crate::engine::refs::tab_prefix;
 use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, value};
 use crate::grid;
 use crate::store::{self, Doc};
 use crate::swipe;
+use crate::tabs;
 use crate::theme::{PACE, Theme, font, icons, theme};
 
 pub const BAR_H: f32 = 52.0;
@@ -47,7 +49,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .fill(t.bg)
         .child(toolbar(app, &t, if app.sidebar { 0.0 } else { lights }))
         .child(formula_bar(app, &t, hair))
-        .child(grid::view(app, &t, &kit, hair));
+        .child(grid::view(app, &t, &kit, hair))
+        .child(tabs::view(app, &t, hair));
     let mut root = row()
         .w_full()
         .h_full()
@@ -94,7 +97,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     root.time_scale(PACE)
 }
 
-fn button(t: &Theme, key: &str, label: &str) -> El {
+pub fn button(t: &Theme, key: &str, label: &str) -> El {
     el().key(key.to_string())
         .role("button")
         .label(label.to_string())
@@ -108,7 +111,7 @@ fn button(t: &Theme, key: &str, label: &str) -> El {
         .press(t.press)
 }
 
-fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, on: bool) -> El {
+pub fn icon_button(t: &Theme, key: &str, label: &str, glyph: &'static Icon, on: bool) -> El {
     let b =
         button(t, key, label).child(icon(glyph, 18.0).color(if on { t.accent } else { t.muted }));
     if on { b.fill(on_fill(t)) } else { b }
@@ -119,7 +122,7 @@ fn on_fill(t: &Theme) -> Color {
     t.accent.alpha(0.13)
 }
 
-fn command(id: &'static str) -> impl Fn(&mut App, &mut Tx) {
+pub fn command(id: &'static str) -> impl Fn(&mut App, &mut Tx) {
     move |s, tx| {
         s.command(id, tx);
     }
@@ -649,7 +652,8 @@ fn preview(app: &App, d: &Doc, open: bool) -> String {
 
 /// What the first cells of column A show, formulas included.
 fn grid_words(app: &App, d: &Doc, open: bool) -> Vec<String> {
-    let sheet = &d.sheet;
+    // The first tab stands for the table.
+    let sheet = &d.book.tabs()[0].sheet;
     let first = u32::from(sheet.header);
     let cells: Vec<Pos> = (first..sheet.used().1.min(first + 8))
         .map(|r| Pos::new(0, r))
@@ -657,14 +661,14 @@ fn grid_words(app: &App, d: &Doc, open: bool) -> Vec<String> {
     // Only the open table has results; another needs its own only when formulas fill column A.
     let own;
     let calc = if open {
-        Some(&app.calc)
+        Some(app.calc())
     } else if cells
         .iter()
         .any(|p| sheet.cell(*p).is_some_and(Cell::is_formula))
     {
         own = {
             let mut c = Calc::default();
-            c.run(sheet, now_serial());
+            c.run(&d.book, now_serial());
             c
         };
         Some(&own)
@@ -673,7 +677,12 @@ fn grid_words(app: &App, d: &Doc, open: bool) -> Vec<String> {
     };
     cells
         .into_iter()
-        .map(|p| calc.map_or_else(|| sheet.input(p).to_string(), |c| c.display(sheet, p)))
+        .map(|p| {
+            calc.map_or_else(
+                || sheet.input(p).to_string(),
+                |c| c.tab(0).display(sheet, p),
+            )
+        })
         .filter(|s| !s.trim().is_empty())
         .take(3)
         .collect()
@@ -711,7 +720,7 @@ fn when(ms: i64, today: f64) -> String {
 
 fn toolbar(app: &App, t: &Theme, lights: f32) -> El {
     let style = app.style();
-    let computed = app.calc.values().get(&app.sel().active);
+    let computed = app.results().values().get(&app.sel().active);
     let align = style.align.or(computed.map(|c| match c.value {
         Value::Num(_) => HAlign::Right,
         Value::Bool(_) | Value::Err(_) => HAlign::Center,
@@ -921,7 +930,13 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
     let sel = app.sel();
     let r = sel.rect();
     let sheet = app.sheet();
-    let name = if r.is_single() {
+    let away = app.editing.as_ref().filter(|e| e.tab != app.doc().tab);
+    let name = if let Some(e) = away
+        && let Some(tab) = app.doc().book.get(e.tab)
+    {
+        // The formula being written is in a tab off screen.
+        format!("{}{}", tab_prefix(&tab.name), e.pos)
+    } else if r.is_single() {
         sel.active.to_string()
     } else if r.rows() == sheet.rows() && r.cols() == sheet.cols() {
         "All".into()
@@ -973,7 +988,7 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
                 }
             })
     };
-    let error = match app.calc.values().get(&sel.active).map(|c| &c.value) {
+    let error = match app.results().values().get(&sel.active).map(|c| &c.value) {
         Some(Value::Err(e)) if app.editing.is_none() => Some(e.explain()),
         _ => None,
     };
@@ -1032,7 +1047,7 @@ fn summary(app: &App, t: &Theme) -> Option<El> {
     if r.is_single() || app.editing.is_some() {
         return None;
     }
-    let s = app.calc.summary(r);
+    let s = app.results().summary(r);
     if s.filled < 2 {
         return None;
     }
