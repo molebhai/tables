@@ -16,7 +16,7 @@ use crate::grid;
 use crate::store::{self, Doc};
 use crate::swipe;
 use crate::tabs;
-use crate::theme::{PACE, Theme, font, icons, theme};
+use crate::theme::{PACE, Theme, font, icons, text_width, theme};
 
 pub const BAR_H: f32 = 52.0;
 const SIDEBAR_W: f32 = 248.0;
@@ -951,6 +951,8 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
     } else {
         r.to_string()
     };
+    // A cell in another tab needs room for the tab's name.
+    let name_w = (text_width(&name, false) + 16.0).clamp(76.0, 240.0);
     let style = font(13.0, 400.0);
     let editing_here = app.editing.as_ref().is_some_and(|e| e.place == Place::Bar);
     let input = if editing_here {
@@ -1003,7 +1005,7 @@ fn formula_bar(app: &App, t: &Theme, hair: f32) -> El {
                 .color(t.muted)
                 .align(Align::Center)
                 .align_y(Align::Center)
-                .w(76.0)
+                .w(name_w)
                 .truncate(),
         )
         .child(el().w(hair).h(16.0).fill(t.edge))
