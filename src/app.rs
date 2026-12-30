@@ -14,7 +14,10 @@ use crate::samples;
 use crate::store::{self, Deleted, Doc, Selection};
 use crate::swipe::Swipe;
 
-pub const APP_ID: &str = "app.tables";
+/// What the app calls itself.
+pub const NAME: &str = "Tables Plus";
+/// Its own, so it keeps its tables apart from the Tables app it began as.
+pub const APP_ID: &str = "app.tables-plus";
 /// Seconds of quiet after an edit before it's written.
 const SAVE_AFTER: f64 = 0.4;
 const UNDO_LIMIT: usize = 200;
@@ -91,8 +94,6 @@ pub struct App {
     pub link: crate::sync::Link,
     #[cfg(unix)]
     pub connect: crate::connect::Connect,
-    #[cfg(unix)]
-    pub updates: crate::update::Updates,
     /// When unsaved edits are due to be written, on the window's clock.
     save_at: Option<f64>,
     /// The ids of the tables those edits are in.
@@ -157,8 +158,6 @@ impl App {
             link: Default::default(),
             #[cfg(unix)]
             connect: Default::default(),
-            #[cfg(unix)]
-            updates: Default::default(),
             save_at: None,
             unsaved: Vec::new(),
         };

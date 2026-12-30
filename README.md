@@ -1,6 +1,6 @@
-## Tables
+## Tables Plus
 
-Tables is a minimal, native spreadsheet app for macOS. It's like Apple Notes for Excel.
+Tables Plus is a minimal, native spreadsheet app for macOS. It's like Apple Notes for Excel.
 
 - Over 100 of the functions you already know, from `SUM` and `IF` to `XLOOKUP`.
 - Currency, percent and date formats, text styles, and cell colors.
@@ -9,7 +9,7 @@ Tables is a minimal, native spreadsheet app for macOS. It's like Apple Notes for
 - Tables kept on your Mac, or in Dropbox, iCloud Drive or any other folder you choose.
 - A built-in MCP server, so you can modify tables from Claude or ChatGPT.
 
-Tables is written in Rust with [Rune](https://github.com/anomalyco/rune).
+Tables Plus is written in Rust with [Rune](https://github.com/anomalyco/rune).
 
 <p align="center">
 <picture>
@@ -18,24 +18,31 @@ Tables is written in Rust with [Rune](https://github.com/anomalyco/rune).
 </picture>
 </p>
 
-## Installing Tables
+## Installing Tables Plus
 
-[Download Tables](https://github.com/taylorotwell/tables/releases/latest/download/Tables.zip), unzip it, and move it to your Applications folder. It requires a Mac with Apple silicon.
+Tables Plus is a personal fork of [Tables](https://github.com/taylorotwell/tables). There are no releases to download, and it never updates itself. Build it on a Mac with Rust and Xcode, then move it to your Applications folder:
+
+```bash
+scripts/mac-app.sh
+open dist
+```
+
+It keeps its tables apart from the original app's, so both can be installed.
 
 ## Connecting Your Agents
 
-Tables speaks [MCP](https://modelcontextprotocol.io), so an agent can read, create and edit your tables while you watch. Command-Z takes back an agent's edits one step at a time, and agents can't delete a table.
+Tables Plus speaks [MCP](https://modelcontextprotocol.io), so an agent can read, create and edit your tables while you watch. Command-Z takes back an agent's edits one step at a time, and agents can't delete a table.
 
-To add Tables to Claude Code:
-
-```bash
-claude mcp add --scope user tables -- /Applications/Tables.app/Contents/MacOS/Tables mcp
-```
-
-To add Tables to Codex:
+To add Tables Plus to Claude Code:
 
 ```bash
-codex mcp add tables -- /Applications/Tables.app/Contents/MacOS/Tables mcp
+claude mcp add --scope user tables-plus -- "/Applications/Tables Plus.app/Contents/MacOS/Tables Plus" mcp
 ```
 
-Then ask for something like "Make a table comparing these three quotes". Tables opens by itself if it is closed.
+To add Tables Plus to Codex:
+
+```bash
+codex mcp add tables-plus -- "/Applications/Tables Plus.app/Contents/MacOS/Tables Plus" mcp
+```
+
+Then ask for something like "Make a table comparing these three quotes". Tables Plus opens by itself if it is closed.

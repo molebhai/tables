@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use rune::{AppHandle, PopupItem, PopupMenu, Tx};
 
-use crate::app::{App, now_ms};
+use crate::app::{App, NAME, now_ms};
 use crate::samples;
 use crate::store::{self, Saved};
 
@@ -384,8 +384,8 @@ fn settle_on(dir: &Path) -> io::Result<PathBuf> {
     } else {
         dir.to_path_buf()
     };
-    let already = dir.file_name().is_some_and(|n| n == "Tables") || !scan(&dir)?.is_empty();
-    let dir = if already { dir } else { dir.join("Tables") };
+    let already = dir.file_name().is_some_and(|n| n == NAME) || !scan(&dir)?.is_empty();
+    let dir = if already { dir } else { dir.join(NAME) };
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -455,7 +455,7 @@ fn place(dir: &Path) -> String {
         return "Dropbox".into();
     }
     match &parts[..] {
-        [.., parent, last] if last == "Tables" && parent != "/" => parent.clone(),
+        [.., parent, last] if last == NAME && parent != "/" => parent.clone(),
         [.., last] => last.clone(),
         [] => String::new(),
     }
@@ -975,19 +975,19 @@ mod tests {
     fn picking_a_drive_makes_a_folder_and_picking_that_folder_reuses_it() {
         let shared = Shared::new("pick");
         let dir = settle_on(&shared.0).unwrap();
-        assert_eq!(dir, shared.0.join("Tables"));
+        assert_eq!(dir, shared.0.join(NAME));
         assert_eq!(settle_on(&shared.0).unwrap(), dir);
         assert_eq!(settle_on(&dir).unwrap(), dir);
         assert!(settle_on(&shared.0.join("gone")).is_err());
         let at = |p: &str| place(Path::new(p));
         assert_eq!(
-            at("/Users/t/Library/CloudStorage/GoogleDrive-t@x.com/My Drive/Tables"),
+            at("/Users/t/Library/CloudStorage/GoogleDrive-t@x.com/My Drive/Tables Plus"),
             "Google Drive"
         );
         assert_eq!(
-            at("/Users/t/Library/Mobile Documents/com~apple~CloudDocs/Tables"),
+            at("/Users/t/Library/Mobile Documents/com~apple~CloudDocs/Tables Plus"),
             "iCloud Drive"
         );
-        assert_eq!(at("/Users/t/Dropbox (Work)/Tables"), "Dropbox (Work)");
+        assert_eq!(at("/Users/t/Dropbox (Work)/Tables Plus"), "Dropbox (Work)");
     }
 }

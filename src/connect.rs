@@ -11,10 +11,10 @@ use rune::{AppHandle, Image, ImageCache};
 use serde_json::{Map, Value as Json, json};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use crate::app::App;
+use crate::app::{App, NAME};
 
-/// What Tables is called in their lists of servers.
-const NAME: &str = "tables";
+/// What the app is called in their lists of servers.
+const SERVER: &str = "tables-plus";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -56,12 +56,12 @@ impl Kind {
     fn is_connected(self, text: &str, exe: &str) -> Result<bool, String> {
         Ok(match self {
             Self::Claude => {
-                let server = &json_settings(text)?["mcpServers"][NAME];
+                let server = &json_settings(text)?["mcpServers"][SERVER];
                 server["command"] == exe && server["args"] == json!(["mcp"])
             }
             Self::ChatGpt => {
                 let doc = toml_settings(text)?;
-                let server = doc.get("mcp_servers").and_then(|s| s.get(NAME));
+                let server = doc.get("mcp_servers").and_then(|s| s.get(SERVER));
                 let get = |key| server.and_then(|s| s.get(key));
                 let args = get("args").and_then(Item::as_array);
                 get("command").and_then(Item::as_str) == Some(exe)
@@ -76,7 +76,7 @@ impl Kind {
     fn edit(self, text: &str, exe: Option<&str>) -> Result<String, String> {
         let odd = || {
             format!(
-                "{}’s settings list servers in a way Tables can’t edit",
+                "{}’s settings list servers in a way {NAME} can’t edit",
                 self.name()
             )
         };
@@ -88,13 +88,13 @@ impl Kind {
                     .or_insert_with(|| json!({}));
                 let servers = servers.as_object_mut().ok_or_else(odd)?;
                 if let Some(exe) = exe {
-                    let server = servers.entry(NAME).or_insert_with(|| json!({}));
+                    let server = servers.entry(SERVER).or_insert_with(|| json!({}));
                     let server = server.as_object_mut().ok_or_else(odd)?;
                     self.check_ours(server.get("command").and_then(Json::as_str))?;
                     server.insert("command".into(), exe.into());
                     server.insert("args".into(), json!(["mcp"]));
                 } else {
-                    servers.shift_remove(NAME);
+                    servers.shift_remove(SERVER);
                 }
                 serde_json::to_string_pretty(&all).map_err(|e| e.to_string())
             }
@@ -107,14 +107,14 @@ impl Kind {
                 });
                 let servers = servers.as_table_like_mut().ok_or_else(odd)?;
                 if let Some(exe) = exe {
-                    let server = servers.entry(NAME).or_insert_with(toml_edit::table);
+                    let server = servers.entry(SERVER).or_insert_with(toml_edit::table);
                     let server = server.as_table_like_mut().ok_or_else(odd)?;
                     self.check_ours(server.get("command").and_then(Item::as_str))?;
                     server.insert("command", value(exe));
                     server.insert("args", value(Array::from_iter(["mcp"])));
                     server.remove("enabled");
                 } else {
-                    servers.remove(NAME);
+                    servers.remove(SERVER);
                 }
                 Ok(doc.to_string())
             }
@@ -124,13 +124,14 @@ impl Kind {
     /// Refuses to replace somebody else's server that has the same name.
     fn check_ours(self, command: Option<&str>) -> Result<(), String> {
         let ours = command.is_none_or(|c| {
-            (Path::new(c).file_name()).is_some_and(|n| n.eq_ignore_ascii_case("tables"))
+            // The program is called `tables` until it's packaged as an app.
+            (Path::new(c).file_name()).is_some_and(|n| n == NAME || n == "tables")
         });
         if ours {
             Ok(())
         } else {
             Err(format!(
-                "{} already has another server named “tables”",
+                "{} already has another server named “{SERVER}”",
                 self.name()
             ))
         }
@@ -245,9 +246,11 @@ impl Connect {
 
 /// Refuses a place the app won't stay in. macOS runs a fresh download from a passing copy, and a
 /// disk image goes away.
-pub fn check_installed(path: &str) -> Result<(), String> {
+fn check_installed(path: &str) -> Result<(), String> {
     if path.contains("/AppTranslocation/") || path.starts_with("/Volumes/") {
-        return Err("Move Tables to your Applications folder first, then open it again".into());
+        return Err(format!(
+            "Move {NAME} to your Applications folder first, then open it again"
+        ));
     }
     Ok(())
 }
@@ -288,7 +291,7 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const EXE: &str = "/Applications/Tables.app/Contents/MacOS/Tables";
+    const EXE: &str = "/Applications/Tables Plus.app/Contents/MacOS/Tables Plus";
 
     #[test]
     fn connecting_and_disconnecting_leave_other_settings_as_they_were() {
@@ -312,7 +315,7 @@ mod tests {
             assert_eq!(kind.is_connected(text, EXE), Ok(false));
             let on = kind.edit(text, Some(EXE)).unwrap();
             assert_eq!(kind.is_connected(&on, EXE), Ok(true));
-            assert_eq!(kind.is_connected(&on, "/elsewhere/Tables"), Ok(false));
+            assert_eq!(kind.is_connected(&on, "/elsewhere/Tables Plus"), Ok(false));
             assert_eq!(kind.edit(&on, Some(EXE)).unwrap(), on);
             assert_eq!(kind.edit(&on, None).unwrap(), text);
         }
@@ -320,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_moved_or_switched_off_tables_is_put_right() {
-        let old = "[mcp_servers.tables]\ncommand = \"/old/Tables\"\nargs = [\"mcp\"]\nenabled = false\nstartup_timeout_sec = 9\n";
+        let old = "[mcp_servers.tables-plus]\ncommand = \"/old/Tables Plus\"\nargs = [\"mcp\"]\nenabled = false\nstartup_timeout_sec = 9\n";
         let new = Kind::ChatGpt.edit(old, Some(EXE)).unwrap();
         assert_eq!(Kind::ChatGpt.is_connected(&new, EXE), Ok(true));
         assert!(new.contains("startup_timeout_sec = 9"));
@@ -328,7 +331,7 @@ mod tests {
 
     #[test]
     fn settings_it_cannot_follow_are_refused() {
-        let other = r#"{"mcpServers": {"tables": {"command": "/bin/sql"}}}"#;
+        let other = r#"{"mcpServers": {"tables-plus": {"command": "/bin/sql"}}}"#;
         assert!(Kind::Claude.edit(other, Some(EXE)).is_err());
         assert!(Kind::Claude.edit("{oops", Some(EXE)).is_err());
         assert!(

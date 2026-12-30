@@ -19,7 +19,7 @@ use rune::prefs::Prefs;
 use serde_json::{Value, json};
 
 use crate::agent;
-use crate::app::{APP_ID, App};
+use crate::app::{APP_ID, App, NAME};
 
 /// The version without a handshake: each request names the version it uses.
 const MODERN: &str = "2026-07-28";
@@ -42,7 +42,7 @@ fn socket() -> Option<PathBuf> {
 pub fn listen(app: AppHandle<App>) {
     std::thread::spawn(move || {
         if let Err(e) = accept(&app) {
-            eprintln!("Tables can’t take calls from agents: {e}");
+            eprintln!("{NAME} can’t take calls from agents: {e}");
         }
     });
 }
@@ -75,7 +75,7 @@ fn answer(app: &AppHandle<App>, mut stream: UnixStream) -> io::Result<()> {
     });
     let reply = reply
         .recv_timeout(ANSWER)
-        .unwrap_or_else(|_| Err("Tables is busy, perhaps with a dialog open.".into()));
+        .unwrap_or_else(|_| Err(format!("{NAME} is busy, perhaps with a dialog open.")));
     writeln!(stream, "{}", json!(reply))
 }
 
@@ -113,7 +113,7 @@ fn respond(request: &Value) -> Option<Value> {
         reply["error"]["data"] = json!({"supported": [MODERN], "requested": asked});
         return Some(reply);
     }
-    let info = json!({"name": "tables", "title": "Tables", "version": env!("CARGO_PKG_VERSION")});
+    let info = json!({"name": "tables-plus", "title": NAME, "version": env!("CARGO_PKG_VERSION")});
     let mut result = match request["method"].as_str().unwrap_or_default() {
         "server/discover" => json!({
             "supportedVersions": [MODERN],
@@ -166,7 +166,7 @@ fn respond(request: &Value) -> Option<Value> {
 
 /// Has the app run a tool.
 fn forward(name: &str, args: &Value) -> Result<Value, String> {
-    let lost = |e: io::Error| format!("Couldn’t reach Tables: {e}");
+    let lost = |e: io::Error| format!("Couldn’t reach {NAME}: {e}");
     let path = socket().ok_or("There is no folder to keep tables in.")?;
     let mut stream = match UnixStream::connect(&path) {
         Ok(stream) => stream,
@@ -179,7 +179,7 @@ fn forward(name: &str, args: &Value) -> Result<Value, String> {
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).map_err(lost)?;
     serde_json::from_str::<Result<Value, String>>(&line)
-        .unwrap_or_else(|_| Err("Tables closed before it answered.".into()))
+        .unwrap_or_else(|_| Err(format!("{NAME} closed before it answered.")))
 }
 
 /// Opens the app behind the window in use, and waits until it takes calls.

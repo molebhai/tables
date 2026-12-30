@@ -49,7 +49,7 @@ impl ErrorKind {
             Self::Div0 => "This formula divides by zero.",
             Self::Value => "A value in this formula is the wrong type.",
             Self::Ref => "This formula refers to a cell that no longer exists.",
-            Self::Name => "This formula uses a name Tables doesn’t know.",
+            Self::Name => "This formula uses a name Tables Plus doesn’t know.",
             Self::Num => "This formula’s result isn’t a valid number.",
             Self::NA => "No match was found.",
             Self::Circular => "This formula refers to itself.",

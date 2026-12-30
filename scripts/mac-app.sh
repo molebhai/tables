@@ -1,16 +1,16 @@
 #!/bin/bash
-# Builds dist/Tables.app on a Mac. It is signed for this machine only, unless SIGN_IDENTITY names a
+# Builds dist/Tables Plus.app on a Mac. It is signed for this machine only, unless SIGN_IDENTITY names a
 # Developer ID certificate to sign it for everyone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --locked
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-app=dist/Tables.app
+app="dist/Tables Plus.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/tables "$app/Contents/MacOS/Tables"
-strip "$app/Contents/MacOS/Tables"
+cp target/release/tables "$app/Contents/MacOS/Tables Plus"
+strip "$app/Contents/MacOS/Tables Plus"
 
 set=$(mktemp -d)/icon.iconset
 mkdir "$set"
@@ -20,6 +20,10 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$set" -o "$app/Contents/Resources/icon.icns"
 
+# Only full Xcode has actool, and it may not be the one selected.
+if ! xcrun --find actool >/dev/null 2>&1; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
 # The light and dark icon that macOS 26 and later show. Older versions use icon.icns.
 icon=$(mktemp -d)
 xcrun actool assets/Tables.icon --compile "$icon" --app-icon Tables --platform macosx \
@@ -31,9 +35,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Tables</string>
-  <key>CFBundleIdentifier</key><string>app.tables</string>
-  <key>CFBundleExecutable</key><string>Tables</string>
+  <key>CFBundleName</key><string>Tables Plus</string>
+  <key>CFBundleIdentifier</key><string>app.tables-plus</string>
+  <key>CFBundleExecutable</key><string>Tables Plus</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundleIconName</key><string>Tables</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -54,7 +58,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSFileProviderDomainUsageDescription</key><string>Tables keeps your tables in the folder you choose there.</string>
+  <key>NSFileProviderDomainUsageDescription</key><string>Tables Plus keeps your tables in the folder you choose there.</string>
 </dict>
 </plist>
 PLIST

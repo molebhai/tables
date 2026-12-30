@@ -27,7 +27,7 @@ type Reply = Result<Json, String>;
 pub fn instructions() -> String {
     let names: Vec<&str> = FUNCTIONS.iter().map(|f| f.name).collect();
     format!(
-        "Tables is a small spreadsheet app on this computer. Edits appear in its window at once, \
+        "Tables Plus is a small spreadsheet app on this computer. Edits appear in its window at once, \
          and the person can undo each call with Command-Z. Cells are named as in Excel: B2, A1:C9, \
          A:A. Use formulas for anything computed, so the table stays live. Right after \
          create_table, call open_table, so the person watches it take shape. The title already \

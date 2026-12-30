@@ -8,7 +8,7 @@ use rune::{
 use rune_kit::{Kit, Menu, MenuMetrics, ScrollBar};
 
 use crate::actions;
-use crate::app::{App, Popover, now_ms, now_serial};
+use crate::app::{App, NAME, Popover, now_ms, now_serial};
 use crate::edit::Place;
 use crate::engine::{Calc, Cell, Format, HAlign, Pos, Tint, Value, date, value};
 use crate::grid;
@@ -147,10 +147,7 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
         .child(if lights > 0.0 {
             el().grow(1.0)
         } else {
-            text("Tables")
-                .font(font(15.0, 600.0))
-                .color(t.text)
-                .grow(1.0)
+            text(NAME).font(font(15.0, 600.0)).color(t.text).grow(1.0)
         })
         .child(
             icon_button(t, "hide-sidebar", "Hide Sidebar", &icons::SIDEBAR, false)
@@ -270,11 +267,7 @@ fn sidebar(app: &App, t: &Theme, kit: &Kit, hair: f32, lights: f32) -> El {
         bottom = bottom.child(deleted);
     }
     #[cfg(unix)]
-    let footer = [
-        update_button(app, t).map(|b| b.mx(LIST_PAD)),
-        agents_button(app, t).map(|b| b.mx(LIST_PAD)),
-        Some(bottom),
-    ];
+    let footer = [agents_button(app, t).map(|b| b.mx(LIST_PAD)), Some(bottom)];
     #[cfg(not(unix))]
     let footer = [Some(bottom)];
     // Spaced so one button's hover never touches the next, and clear of the window's round corner.
@@ -324,28 +317,6 @@ fn footer_button(
         .hover(t.hover)
         .child(icon(glyph, 15.0).color(ink))
         .child(text(shown).font(font(12.0, 400.0)).color(ink))
-}
-
-/// Offers a newer version once there is one.
-#[cfg(unix)]
-fn update_button(app: &App, t: &Theme) -> Option<El> {
-    let version = app.updates.available.as_ref()?;
-    let shown = if app.updates.installing {
-        "Updating…".into()
-    } else {
-        format!("Update to {version}")
-    };
-    Some(
-        footer_button(
-            t,
-            "update",
-            &shown,
-            &icons::DOWNLOAD,
-            shown.clone(),
-            t.accent,
-        )
-        .on_press(|s: &mut App| s.updates.install()),
-    )
 }
 
 /// Offers to connect the apps with agents found on this Mac. Without one there is nothing to offer.

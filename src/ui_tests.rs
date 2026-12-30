@@ -887,7 +887,7 @@ fn a_press_connects_an_installed_app_and_another_disconnects_it() {
 
     let mut w = Window::open();
     let apps = vec![home.join("Applications")];
-    let connect = crate::connect::Connect::new(home.clone(), apps, "/Apps/Tables".into());
+    let connect = crate::connect::Connect::new(home.clone(), apps, "/Apps/Tables Plus".into());
     w.rt.update(|app, _| app.connect = connect);
     w.rt.update(|app, tx| {
         app.command("agents", tx);
@@ -902,8 +902,8 @@ fn a_press_connects_an_installed_app_and_another_disconnects_it() {
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
     assert_eq!(
-        saved["mcpServers"]["tables"],
-        serde_json::json!({"command": "/Apps/Tables", "args": ["mcp"]})
+        saved["mcpServers"]["tables-plus"],
+        serde_json::json!({"command": "/Apps/Tables Plus", "args": ["mcp"]})
     );
     assert!(settings.is_symlink());
     let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
