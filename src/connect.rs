@@ -14,7 +14,7 @@ use toml_edit::{Array, DocumentMut, Item, Table, value};
 use crate::app::{App, NAME};
 
 /// What the app is called in their lists of servers.
-const SERVER: &str = "tables-plus";
+const SERVER: &str = "guactables";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -291,7 +291,7 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    const EXE: &str = "/Applications/Tables Plus.app/Contents/MacOS/Tables Plus";
+    const EXE: &str = "/Applications/GuacTables.app/Contents/MacOS/GuacTables";
 
     #[test]
     fn connecting_and_disconnecting_leave_other_settings_as_they_were() {
@@ -315,7 +315,7 @@ mod tests {
             assert_eq!(kind.is_connected(text, EXE), Ok(false));
             let on = kind.edit(text, Some(EXE)).unwrap();
             assert_eq!(kind.is_connected(&on, EXE), Ok(true));
-            assert_eq!(kind.is_connected(&on, "/elsewhere/Tables Plus"), Ok(false));
+            assert_eq!(kind.is_connected(&on, "/elsewhere/GuacTables"), Ok(false));
             assert_eq!(kind.edit(&on, Some(EXE)).unwrap(), on);
             assert_eq!(kind.edit(&on, None).unwrap(), text);
         }
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_moved_or_switched_off_tables_is_put_right() {
-        let old = "[mcp_servers.tables-plus]\ncommand = \"/old/Tables Plus\"\nargs = [\"mcp\"]\nenabled = false\nstartup_timeout_sec = 9\n";
+        let old = "[mcp_servers.guactables]\ncommand = \"/old/GuacTables\"\nargs = [\"mcp\"]\nenabled = false\nstartup_timeout_sec = 9\n";
         let new = Kind::ChatGpt.edit(old, Some(EXE)).unwrap();
         assert_eq!(Kind::ChatGpt.is_connected(&new, EXE), Ok(true));
         assert!(new.contains("startup_timeout_sec = 9"));
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn settings_it_cannot_follow_are_refused() {
-        let other = r#"{"mcpServers": {"tables-plus": {"command": "/bin/sql"}}}"#;
+        let other = r#"{"mcpServers": {"guactables": {"command": "/bin/sql"}}}"#;
         assert!(Kind::Claude.edit(other, Some(EXE)).is_err());
         assert!(Kind::Claude.edit("{oops", Some(EXE)).is_err());
         assert!(

@@ -16,9 +16,9 @@ use crate::swipe::Swipe;
 use crate::tabs::TabDrag;
 
 /// What the app calls itself.
-pub const NAME: &str = "Tables Plus";
+pub const NAME: &str = "GuacTables";
 /// Its own, so it keeps its tables apart from the Tables app it began as.
-pub const APP_ID: &str = "app.tables-plus";
+pub const APP_ID: &str = "app.guactables";
 /// Seconds of quiet after an edit before it's written.
 const SAVE_AFTER: f64 = 0.4;
 const UNDO_LIMIT: usize = 200;

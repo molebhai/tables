@@ -1,16 +1,16 @@
 #!/bin/bash
-# Builds dist/Tables Plus.app on a Mac. It is signed for this machine only, unless SIGN_IDENTITY names a
+# Builds dist/GuacTables.app on a Mac. It is signed for this machine only, unless SIGN_IDENTITY names a
 # Developer ID certificate to sign it for everyone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release --locked
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
-app="dist/Tables Plus.app"
+app="dist/GuacTables.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "${CARGO_TARGET_DIR:-target}/release/tables" "$app/Contents/MacOS/Tables Plus"
-strip "$app/Contents/MacOS/Tables Plus"
+cp "${CARGO_TARGET_DIR:-target}/release/tables" "$app/Contents/MacOS/GuacTables"
+strip "$app/Contents/MacOS/GuacTables"
 
 set=$(mktemp -d)/icon.iconset
 mkdir "$set"
@@ -35,9 +35,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Tables Plus</string>
-  <key>CFBundleIdentifier</key><string>app.tables-plus</string>
-  <key>CFBundleExecutable</key><string>Tables Plus</string>
+  <key>CFBundleName</key><string>GuacTables</string>
+  <key>CFBundleIdentifier</key><string>app.guactables</string>
+  <key>CFBundleExecutable</key><string>GuacTables</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundleIconName</key><string>Tables</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -58,7 +58,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSFileProviderDomainUsageDescription</key><string>Tables Plus keeps your tables in the folder you choose there.</string>
+  <key>NSFileProviderDomainUsageDescription</key><string>GuacTables keeps your tables in the folder you choose there.</string>
 </dict>
 </plist>
 PLIST

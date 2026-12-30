@@ -982,13 +982,13 @@ mod tests {
         assert!(settle_on(&shared.0.join("gone")).is_err());
         let at = |p: &str| place(Path::new(p));
         assert_eq!(
-            at("/Users/t/Library/CloudStorage/GoogleDrive-t@x.com/My Drive/Tables Plus"),
+            at("/Users/t/Library/CloudStorage/GoogleDrive-t@x.com/My Drive/GuacTables"),
             "Google Drive"
         );
         assert_eq!(
-            at("/Users/t/Library/Mobile Documents/com~apple~CloudDocs/Tables Plus"),
+            at("/Users/t/Library/Mobile Documents/com~apple~CloudDocs/GuacTables"),
             "iCloud Drive"
         );
-        assert_eq!(at("/Users/t/Dropbox (Work)/Tables Plus"), "Dropbox (Work)");
+        assert_eq!(at("/Users/t/Dropbox (Work)/GuacTables"), "Dropbox (Work)");
     }
 }
